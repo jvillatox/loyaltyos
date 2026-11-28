@@ -4,6 +4,7 @@ import { resolveTenantRlsMode } from "@loyaltyos/tenancy";
 import type { PrismaClient } from "@prisma/client";
 
 import { prisma } from "../db.js";
+import { adminAuthMode } from "./auth/admin-lucia.js";
 
 export const DEFAULT_DEV_API_KEY = "dev-key";
 
@@ -105,5 +106,57 @@ export async function assertTenantDbRole(
 
   if (result.blocked) {
     throw new Error(result.reason);
+  }
+}
+
+// Boot-time safety net for the user-mode admin auth (PR 7). In `user` mode login
+// and session resolution read `User` + `OrganizationMembership`, so an install
+// whose AdminUsers were never mirrored (e.g. the tenancy migration did not run)
+// would otherwise 401 every admin with no clear signal. Refuse to start instead
+// and point at the fix. Skips in `legacy` mode, where AdminUser stays the source
+// of truth, and on an empty database (no admins/programs) so a fresh install can
+// seed normally.
+export async function assertTenancyAdminAuthReady(
+  db: Pick<PrismaClient, "adminUser" | "user" | "organizationMembership" | "program"> = prisma,
+): Promise<void> {
+  if (adminAuthMode() !== "user") {
+    return;
+  }
+
+  const activeAdmins = await db.adminUser.findMany({
+    where: { isActive: true },
+    select: { email: true },
+  });
+
+  const problems: string[] = [];
+  for (const admin of activeAdmins) {
+    const user = await db.user.findUnique({
+      where: { email: admin.email },
+      select: { id: true },
+    });
+    if (!user) {
+      problems.push(`AdminUser "${admin.email}" has no mirrored User`);
+      continue;
+    }
+    const membership = await db.organizationMembership.findFirst({
+      where: { userId: user.id, status: "ACTIVE" },
+    });
+    if (!membership) {
+      problems.push(`User "${admin.email}" has no ACTIVE membership`);
+    }
+  }
+
+  const orphanPrograms = await db.program.count({ where: { organizationId: null } });
+  if (orphanPrograms > 0) {
+    problems.push(`${String(orphanPrograms)} Program(s) have no organizationId`);
+  }
+
+  if (problems.length > 0) {
+    throw new Error(
+      `Refusing to start in TENANCY_ADMIN_AUTH=user mode: ${problems.join("; ")}. ` +
+        `Run "pnpm --filter @loyaltyos/api tenancy:backfill-users" to mirror AdminUsers ` +
+        `(and "pnpm --filter @loyaltyos/api tenancy:backfill" to backfill Program ` +
+        `organizationId), or set TENANCY_ADMIN_AUTH=legacy to restore the AdminUser flow.`,
+    );
   }
 }

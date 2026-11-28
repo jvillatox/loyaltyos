@@ -28,22 +28,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Tenancy identity models (Organization, User, OrganizationMembership).** An
   additive migration introduces the tenancy tables alongside the existing
-  `AdminUser`. Auth still reads `AdminUser` (no visible change); a compatibility
-  layer mirrors every `AdminUser` write to `User` + `OrganizationMembership` in the
-  same transaction, and an idempotent `tenancy:backfill-users` script backfills the
-  `default` organization and one `User` + membership per `AdminUser`. This is
-  groundwork for the RLS-based multi-tenant switch (see `docs/design/tenancy.md`).
+  `AdminUser`. A compatibility layer mirrors every `AdminUser` write to `User` +
+  `OrganizationMembership` in the same transaction, and an idempotent
+  `tenancy:backfill-users` script backfills the `default` organization and one
+  `User` + membership per `AdminUser`.
+
+### Changed
+
+- **Admin auth now reads the tenancy identity root.** `POST /admin/login`
+  authenticates against `User.passwordHash` (not the `AdminUser` mirror); the role
+  and program scope come from the active `OrganizationMembership`; and sessions are
+  minted against `User`. `AdminUser` becomes a reverse mirror kept in sync for a
+  2-release rollback window. New `GET /admin/organizations` and `POST
+/admin/organizations/active` endpoints let a multi-membership admin list and
+  switch org/program, with the selection persisted on the session (rotated on
+  switch). `TENANCY_ADMIN_AUTH` selects the flow: `user` (default) or `legacy`
+  (the previous `AdminUser`-backed behavior, where the org endpoints return 404).
 
 ### Upgrade notes
 
-1. **No action required yet.** `TENANCY_RLS` defaults to `off`, and the provision
+1. **The v1.9.3 → this-release upgrade is automatic.** The
+   `admin_session_user_scope` migration idempotently backfills the `default`
+   organization, one `User` + membership per `AdminUser`, binds every `Program` to
+   the default org, and remaps existing sessions by email — passwords and
+   pre-existing sessions are preserved, so no manual step is required and
+   `tenancy:backfill-users` remains optional. To restore the previous
+   `AdminUser`-backed flow, set `TENANCY_ADMIN_AUTH=legacy`.
+2. **No action required yet.** `TENANCY_RLS` defaults to `off`, and the provision
    script no-ops when `LOYALTYOS_APP_DB_PASSWORD` is unset, so existing
    single-role deployments keep working unchanged.
-2. **When the role split is activated** (a future M1 release), set
+3. **When the role split is activated** (a future M1 release), set
    `LOYALTYOS_APP_DB_PASSWORD`, point `DATABASE_URL` at `loyaltyos_app`, keep
    `MIGRATION_DATABASE_URL` on the owner, and move `TENANCY_RLS` from `off`
    through `audit` to `enforce`.
-3. **Provisioning requires `CREATEROLE`.** The provisioning script issues
+4. **Provisioning requires `CREATEROLE`.** The provisioning script issues
    `CREATE ROLE`, so the `MIGRATION_DATABASE_URL` owner must have `CREATEROLE`. A
    plain DB owner has it, but on managed Postgres (RDS, Cloud SQL, Azure) the
    provisioned admin may not — have a DBA run the equivalent SQL from

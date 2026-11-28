@@ -252,8 +252,10 @@ export async function validateProgramInMembership(
 
 // Resolves the default active program for a membership: the caller's preferred
 // program (e.g. the legacy AdminUser's program) when still in scope, else the
-// first in-scope program in `programIds`. Whole-org memberships resolve to null
-// (no single program is selected).
+// first in-scope program in `programIds`. A whole-org membership (empty
+// `programIds`) has no enumerated programs, so it falls back to the org's oldest
+// program (createdAt ASC, id as tiebreaker) — deterministic, never the empty
+// string a "no program" resolution would otherwise leave on the request.
 export async function resolveDefaultProgramId(
   db: TenantDb,
   membership: MembershipScope,
@@ -266,6 +268,14 @@ export async function resolveDefaultProgramId(
     if (await validateProgramInMembership(db, membership, candidate)) {
       return candidate;
     }
+  }
+  if (membership.programIds.length === 0) {
+    const oldest = await db.program.findFirst({
+      where: { organizationId: membership.organizationId },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { id: true },
+    });
+    return oldest?.id ?? null;
   }
   return null;
 }
