@@ -8,6 +8,7 @@ import {
   assertUniqueAdminEmails,
   backfillTenancyUsers,
   DEFAULT_ORG_ID,
+  resolveDefaultProgramId,
   syncAdminUserToTenancy,
 } from "../lib/tenancy-users.js";
 import { createTestAdmin, deleteTestAdmin } from "./helpers/test-admin.js";
@@ -153,6 +154,66 @@ describe("backfillTenancyUsers", () => {
       expect(memberships).toHaveLength(1);
     } finally {
       await deleteTestAdmin(prisma, email);
+    }
+  });
+});
+
+describe("resolveDefaultProgramId (whole-org membership)", () => {
+  it("falls back to the org's oldest program when programIds is empty", async () => {
+    const orgId = `org_whole_${suffix}`;
+    const oldProg = `prog_whole_old_${suffix}`;
+    const newProg = `prog_whole_new_${suffix}`;
+    await prisma.organization.create({ data: { id: orgId, name: `Whole ${suffix}` } });
+    await prisma.program.create({
+      data: {
+        id: oldProg,
+        name: `Whole Old ${suffix}`,
+        organizationId: orgId,
+        createdAt: new Date("2024-01-01T00:00:00Z"),
+      },
+    });
+    await prisma.program.create({
+      data: {
+        id: newProg,
+        name: `Whole New ${suffix}`,
+        organizationId: orgId,
+        createdAt: new Date("2025-01-01T00:00:00Z"),
+      },
+    });
+
+    try {
+      const resolved = await resolveDefaultProgramId(
+        prisma,
+        { organizationId: orgId, programIds: [] },
+        null,
+      );
+      expect(resolved).toBe(oldProg);
+    } finally {
+      await prisma.program
+        .deleteMany({ where: { id: { in: [oldProg, newProg] } } })
+        .catch(() => {});
+      await prisma.organization.deleteMany({ where: { id: orgId } }).catch(() => {});
+    }
+  });
+
+  it("still honours a preferred program in scope for a whole-org membership", async () => {
+    const orgId = `org_whole_pref_${suffix}`;
+    const prog = `prog_whole_pref_${suffix}`;
+    await prisma.organization.create({ data: { id: orgId, name: `Whole Pref ${suffix}` } });
+    await prisma.program.create({
+      data: { id: prog, name: `Whole Pref ${suffix}`, organizationId: orgId },
+    });
+
+    try {
+      const resolved = await resolveDefaultProgramId(
+        prisma,
+        { organizationId: orgId, programIds: [] },
+        prog,
+      );
+      expect(resolved).toBe(prog);
+    } finally {
+      await prisma.program.deleteMany({ where: { id: prog } }).catch(() => {});
+      await prisma.organization.deleteMany({ where: { id: orgId } }).catch(() => {});
     }
   });
 });

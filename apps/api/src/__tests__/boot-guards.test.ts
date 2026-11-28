@@ -1,7 +1,11 @@
 import type { PrismaClient } from "@prisma/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { assertMasterKeyConfigured, assertNoDefaultApiKey } from "../lib/boot-guards.js";
+import {
+  assertMasterKeyConfigured,
+  assertNoDefaultApiKey,
+  assertTenancyAdminAuthReady,
+} from "../lib/boot-guards.js";
 
 function mockDb(result: unknown): Pick<PrismaClient, "apiKey"> {
   return {
@@ -9,6 +13,26 @@ function mockDb(result: unknown): Pick<PrismaClient, "apiKey"> {
       findFirst: vi.fn().mockResolvedValue(result),
     },
   } as unknown as Pick<PrismaClient, "apiKey">;
+}
+
+type AdminAuthDb = Pick<PrismaClient, "adminUser" | "user" | "organizationMembership" | "program">;
+
+function mockAdminAuthDb(
+  overrides: Partial<{
+    admins: { email: string }[];
+    user: { id: string } | null;
+    membership: { id: string } | null;
+    orphanPrograms: number;
+  }> = {},
+): AdminAuthDb {
+  return {
+    adminUser: { findMany: vi.fn().mockResolvedValue(overrides.admins ?? []) },
+    user: { findUnique: vi.fn().mockResolvedValue(overrides.user ?? null) },
+    organizationMembership: {
+      findFirst: vi.fn().mockResolvedValue(overrides.membership ?? null),
+    },
+    program: { count: vi.fn().mockResolvedValue(overrides.orphanPrograms ?? 0) },
+  } as unknown as AdminAuthDb;
 }
 
 afterEach(() => {
@@ -66,5 +90,61 @@ describe("assertMasterKeyConfigured", () => {
     vi.stubEnv("KMS_MASTER_KEY", undefined);
 
     expect(() => assertMasterKeyConfigured()).not.toThrow();
+  });
+});
+
+describe("assertTenancyAdminAuthReady", () => {
+  it("throws in user mode when an active AdminUser has no mirrored User", async () => {
+    vi.stubEnv("TENANCY_ADMIN_AUTH", "user");
+    const db = mockAdminAuthDb({
+      admins: [{ email: "orphan@loyaltyos.dev" }],
+      user: null,
+      membership: null,
+    });
+
+    await expect(assertTenancyAdminAuthReady(db)).rejects.toThrow(/no mirrored User/);
+  });
+
+  it("throws in user mode when a User has no ACTIVE membership", async () => {
+    vi.stubEnv("TENANCY_ADMIN_AUTH", "user");
+    const db = mockAdminAuthDb({
+      admins: [{ email: "admin@loyaltyos.dev" }],
+      user: { id: "user-1" },
+      membership: null,
+    });
+
+    await expect(assertTenancyAdminAuthReady(db)).rejects.toThrow(/no ACTIVE membership/);
+  });
+
+  it("throws in user mode when a Program has no organizationId", async () => {
+    vi.stubEnv("TENANCY_ADMIN_AUTH", "user");
+    const db = mockAdminAuthDb({
+      admins: [],
+      orphanPrograms: 3,
+    });
+
+    await expect(assertTenancyAdminAuthReady(db)).rejects.toThrow(
+      /Program\(s\) have no organizationId/,
+    );
+  });
+
+  it("does not throw when all active admins are mirrored and programs are bound", async () => {
+    vi.stubEnv("TENANCY_ADMIN_AUTH", "user");
+    const db = mockAdminAuthDb({
+      admins: [{ email: "admin@loyaltyos.dev" }],
+      user: { id: "user-1" },
+      membership: { id: "mem-1" },
+      orphanPrograms: 0,
+    });
+
+    await expect(assertTenancyAdminAuthReady(db)).resolves.toBeUndefined();
+  });
+
+  it("skips in legacy mode (no queries)", async () => {
+    vi.stubEnv("TENANCY_ADMIN_AUTH", "legacy");
+    const db = mockAdminAuthDb({ admins: [{ email: "admin@loyaltyos.dev" }], user: null });
+
+    await expect(assertTenancyAdminAuthReady(db)).resolves.toBeUndefined();
+    expect(db.adminUser.findMany).not.toHaveBeenCalled();
   });
 });

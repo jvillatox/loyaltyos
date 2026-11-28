@@ -360,6 +360,67 @@ describe("org/program selection", () => {
   });
 });
 
+describe("whole-org membership default program", () => {
+  it("switching to a whole-org membership resolves the org's oldest program", async () => {
+    const orgId = `org_whole_${suffix}`;
+    const oldProg = `prog_whole_old_${suffix}`;
+    const newProg = `prog_whole_new_${suffix}`;
+    await prisma.organization.create({ data: { id: orgId, name: `Whole ${suffix}` } });
+    await prisma.program.create({
+      data: {
+        id: oldProg,
+        name: `Whole Old ${suffix}`,
+        organizationId: orgId,
+        createdAt: new Date("2024-01-01T00:00:00Z"),
+      },
+    });
+    await prisma.program.create({
+      data: {
+        id: newProg,
+        name: `Whole New ${suffix}`,
+        organizationId: orgId,
+        createdAt: new Date("2025-01-01T00:00:00Z"),
+      },
+    });
+
+    const email = `taa-whole-${suffix}@loyaltyos.dev`;
+    const { user } = await createTestAdmin(prisma, {
+      email,
+      password: "pw-whole",
+      role: "OPERATOR",
+      programId: programAId,
+    });
+
+    try {
+      await prisma.organizationMembership.create({
+        data: {
+          userId: user.id,
+          organizationId: orgId,
+          role: "OPERATOR",
+          programIds: [],
+          status: "ACTIVE",
+        },
+      });
+
+      const cookie = await loginAs(email, "pw-whole");
+      const switched = await app.inject({
+        method: "POST",
+        url: "/api/v1/admin/organizations/active",
+        headers: { cookie },
+        payload: { organizationId: orgId },
+      });
+      expect(switched.statusCode).toBe(200);
+      expect(switched.json().data).toEqual({ organizationId: orgId, programId: oldProg });
+    } finally {
+      await deleteTestAdmin(prisma, email);
+      await prisma.program
+        .deleteMany({ where: { id: { in: [oldProg, newProg] } } })
+        .catch(() => {});
+      await prisma.organization.deleteMany({ where: { id: orgId } }).catch(() => {});
+    }
+  });
+});
+
 describe("program scope", () => {
   it("rejects a cross-program X-Program-Id (403)", async () => {
     const email = `taa-scope-${suffix}@loyaltyos.dev`;
