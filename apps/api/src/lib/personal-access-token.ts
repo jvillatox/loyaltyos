@@ -3,6 +3,8 @@ import { createHash, randomBytes } from "node:crypto";
 export const PAT_PREFIX = "lopat_";
 export const PAT_TOKEN_BYTES = 32;
 export const MAX_TOKEN_DAYS = 90;
+export const API_KEY_PREFIX = "loak_";
+export const API_KEY_BYTES = 32;
 
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
@@ -51,4 +53,14 @@ export function generateOpaqueToken(
 /** Generate a new personal access token (see {@link generateOpaqueToken}). */
 export function generateToken(): { token: string; tokenHash: string; prefix: string } {
   return generateOpaqueToken(PAT_PREFIX, PAT_TOKEN_BYTES);
+}
+
+/**
+ * Generate a new API key (see {@link generateOpaqueToken}). The stored prefix is
+ * the first characters of the full key (mirroring the migration's
+ * `left(key, LEAST(8, length(key) / 4))`), not the secret's own leading slice.
+ */
+export function generateApiKey(): { token: string; tokenHash: string; prefix: string } {
+  const { token, tokenHash } = generateOpaqueToken(API_KEY_PREFIX, API_KEY_BYTES);
+  return { token, tokenHash, prefix: apiKeyPrefix(token) };
 }

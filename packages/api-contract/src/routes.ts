@@ -122,6 +122,11 @@ export const ADMIN_ROUTE_ENTRIES: readonly (readonly [HttpMethod, string, Permis
   ["POST", "/api/v1/admin/ai/chat", "ai.chat"],
   // stats / analytics
   ["GET", "/api/v1/admin/stats/dashboard", "read"],
+  // api keys
+  ["GET", "/api/v1/admin/api-keys", "read"],
+  ["POST", "/api/v1/admin/api-keys", "apiKeys.write"],
+  ["POST", "/api/v1/admin/api-keys/:id/rotate", "apiKeys.write"],
+  ["DELETE", "/api/v1/admin/api-keys/:id", "apiKeys.write"],
 ];
 
 /**

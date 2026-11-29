@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tenancy:backfill-users` script backfills the `default` organization and one
   `User` + membership per `AdminUser`.
 
+- **API key management (SERVER/CLIENT).** New `GET /admin/api-keys`,
+  `POST /admin/api-keys`, `POST /admin/api-keys/:id/rotate`, and
+  `DELETE /admin/api-keys/:id` endpoints — plus an `api-key` CLI and an admin panel
+  page — create, list, rotate, and revoke API keys scoped to the active program.
+  Keys are generated opaque (`loak_` prefix) and shown once. Rotation regenerates
+  in place with an optional grace window (`previousKeyHash` +
+  `previousKeyExpiresAt`, 24 h by default, 7 days max) so the previous key keeps
+  working while integrations switch over; revoking invalidates both keys at once.
+
 ### Changed
 
 - **Admin auth now reads the tenancy identity root.** `POST /admin/login`
@@ -99,10 +108,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    - `prefix` (at most one quarter of the key, capped at 8 characters), then drops
      the plaintext `key` column. Existing SERVER and CLIENT keys keep working
      unchanged. **Rolling back to a version before this PR requires restoring the
-     `ApiKey.key` column from a backup.** Creating CLIENT keys is not yet supported
-     and arrives in the next PR (#97, API-key management). API keys created by hand
-     with short or predictable values must be replaced with system-generated keys
-     once API-key management lands (#97).
+     `ApiKey.key` column from a backup.** API-key management (create/list/rotate/
+     revoke) ships in this release (#97); replace any hand-created short or
+     predictable keys with system-generated keys via the new admin panel, API, or
+     CLI.
 
 ## [1.9.3] - 2026-11-26
 

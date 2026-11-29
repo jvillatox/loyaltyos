@@ -35,7 +35,8 @@ export type Permission =
   | "coalition.write"
   | "program.write"
   | "members.adjust.approve"
-  | "ai.chat";
+  | "ai.chat"
+  | "apiKeys.write";
 
 const ALL: readonly AdminRole[] = ["SUPER_ADMIN", "OPERATOR", "ANALYST"];
 const OPERATOR_PLUS: readonly AdminRole[] = ["SUPER_ADMIN", "OPERATOR"];
@@ -60,6 +61,7 @@ export const PERMISSIONS: Record<Permission, readonly AdminRole[]> = {
   "program.write": SUPER_ADMIN_ONLY,
   "members.adjust.approve": SUPER_ADMIN_ONLY,
   "ai.chat": ALL,
+  "apiKeys.write": OPERATOR_PLUS,
 };
 
 export function can(role: AdminRole | null | undefined, permission: Permission): boolean {
