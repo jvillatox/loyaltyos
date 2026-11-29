@@ -14,13 +14,50 @@ The widget never holds a long-lived credential. There are two scoped API keys, a
 - **`SERVER` key** — full program access. **Never ship this to the browser.** It stays on your backend and is used only to mint short-lived member tokens.
 - **`CLIENT` key** — read-only, public-catalog only. This is the key you embed in a page to show rewards to anonymous visitors.
 
-> **Note:** API-key management (creating, listing, revoking and rotating SERVER and
-> CLIENT keys) is not yet supported. Today only the development seed creates a key
-> (`dev-key`), and the production boot guard blocks that key from being used in
-> production. A `CLIENT` key for the widget cannot be created through a supported
-> flow until the API-key management PR lands (#97, next release).
+Create and manage both keys from the **admin panel** ("API keys") or the **CLI** —
+see [Creating API keys](#creating-api-keys) below.
 
 A member is authenticated with a **short-lived, read-only member token** (`lomem_…`, default 15-minute TTL). Your backend issues it with the `SERVER` key and hands it to the widget via `setAuthToken()`. The widget sends it as `Authorization: Bearer lomem_…`.
+
+## Creating API keys
+
+You can create, list, rotate and revoke API keys from the **admin panel**
+(`Settings → API keys`) or from the CLI.
+
+### From the admin panel
+
+1. Open **API keys** in the admin panel.
+2. Click **Create** and pick a **type**:
+   - **CLIENT** — "For the widget on your website (public, only shows the catalog)". This is the key you embed in the page.
+   - **SERVER** — "For your sales system or server (private, never put it on your website)". This key stays on your backend. Only SUPER_ADMIN can create it.
+3. Optionally set an expiration, then copy the key — it is shown only once.
+
+To rotate a key without breaking integrations, choose a grace window (the old key
+stays valid for 24 hours, 3 days or 7 days) or revoke it immediately. Revoking a
+key stops every integration using it instantly.
+
+### From the CLI (first SERVER key in production)
+
+In production the development seed key (`dev-key`) is blocked by the boot guard, so
+you must create your first **SERVER** key with the CLI before the widget can mint
+member tokens:
+
+```bash
+pnpm --filter @loyaltyos/api admin:apikey:create \
+  --program prog_dev --name "Backend server" --scope SERVER
+```
+
+The command prints the plaintext key once — store it as `LOYALTYOS_SERVER_KEY`.
+Other commands:
+
+```bash
+pnpm --filter @loyaltyos/api admin:apikey:list --program prog_dev
+pnpm --filter @loyaltyos/api admin:apikey:rotate --id <key-id> --mode grace --grace-hours 24
+pnpm --filter @loyaltyos/api admin:apikey:revoke --id <key-id>
+```
+
+Keys created before this release (e.g. a seed `dev-key`) do not start with `loak_`
+and are marked "legacy" in the panel — rotate them to a new secure key.
 
 ## Quick Start
 

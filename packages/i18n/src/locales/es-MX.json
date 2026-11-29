@@ -326,10 +326,26 @@
     "keyRotated": "Clave rotada",
     "rotateTitle": "Rotar clave",
     "rotateDescription": "La clave nueva funciona de inmediato; la anterior puede seguir válida durante un plazo de gracia.",
-    "mode": "Modo",
-    "grace": "Con plazo de gracia",
-    "immediate": "Inmediato",
-    "graceHours": "Plazo de gracia (horas)"
+    "namePlaceholder": "Ej. Widget de la tienda",
+    "selectScope": "Selecciona el tipo de clave",
+    "copy": "Copiar",
+    "scopeClient": "Para el widget de tu sitio web (pública, solo muestra el catálogo)",
+    "scopeServer": "Para tu sistema de ventas o servidor (privada, nunca la pongas en tu sitio web)",
+    "expiry": "Vencimiento",
+    "expiryNone": "Sin vencimiento",
+    "expiry30": "30 días",
+    "expiry90": "90 días",
+    "expiry365": "1 año",
+    "rotationWindow": "Plazo de rotación",
+    "rotateImmediate": "Inmediatamente (si la clave se filtró)",
+    "rotate24h": "En 24 horas",
+    "rotate3d": "En 3 días",
+    "rotate7d": "En 7 días",
+    "revokeConfirmTitle": "¿Revocar esta clave?",
+    "revokeConfirmDesc": "Las integraciones que usan esta clave dejarán de funcionar de inmediato. Esta acción no se puede deshacer.",
+    "legacyKey": "Clave antigua: rótala",
+    "legacyKeyHint": "Se creó antes del almacenamiento seguro de claves. Rótala para obtener una clave nueva y segura.",
+    "widgetGuideLink": "Ver la guía de integración del widget"
   },
   "widget": {
     "signInPrompt": "Inicia sesión para ver tus recompensas",
@@ -570,7 +586,8 @@
     "INVALID_CREDENTIALS": "Correo o contraseña inválidos",
     "ADJUST_LIMIT_EXCEEDED": "El ajuste supera el límite permitido",
     "ADJUST_COMMENT_REQUIRED": "Se requiere un comentario de al menos 10 caracteres",
-    "ADJUST_SELF_DECIDE": "No puedes decidir sobre tus propios ajustes"
+    "ADJUST_SELF_DECIDE": "No puedes decidir sobre tus propios ajustes",
+    "API_KEY_REVOKED": "La clave ya fue revocada y no se puede rotar"
   },
   "pointAdjustments": {
     "title": "Ajustes de puntos",

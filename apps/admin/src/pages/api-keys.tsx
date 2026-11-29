@@ -35,6 +35,8 @@ import {
 import { usePermission } from "@/lib/access";
 import { fetchApi } from "@/lib/api-client";
 
+const WIDGET_GUIDE_URL = "https://jvillatox.github.io/loyaltyos/docs/integrations/widget";
+
 interface ApiKey {
   id: string;
   name: string;
@@ -48,6 +50,14 @@ interface ApiKey {
 }
 
 type KeyState = "active" | "revoked" | "expired";
+type KeyScope = "SERVER" | "CLIENT";
+type Expiry = "none" | "30" | "90" | "365";
+type RotateWindow = "immediate" | "24" | "72" | "168";
+
+interface RevealedKey {
+  token: string;
+  scope: KeyScope;
+}
 
 function keyState(key: ApiKey): KeyState {
   if (!key.isActive) return "revoked";
@@ -61,23 +71,31 @@ function stateVariant(state: KeyState): "secondary" | "destructive" | "outline" 
   return "outline";
 }
 
+/** Keys minted before the `loak_` prefix exist were stored insecurely (seed `dev-key`). */
+function isLegacyKey(key: ApiKey): boolean {
+  return !key.prefix.startsWith("loak_");
+}
+
 export function ApiKeysPage(): JSX.Element {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const canWrite = usePermission("apiKeys.write");
+  const canWriteServer = usePermission("apiKeys.server.write");
 
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
-  const [scope, setScope] = useState<"SERVER" | "CLIENT">("SERVER");
-  const [expiresAt, setExpiresAt] = useState("");
+  const [scope, setScope] = useState<KeyScope | "">("");
+  const [expiry, setExpiry] = useState<Expiry>("none");
   const [creating, setCreating] = useState(false);
-  const [createdKey, setCreatedKey] = useState<string | null>(null);
+  const [createdKey, setCreatedKey] = useState<RevealedKey | null>(null);
 
   const [rotateKey, setRotateKey] = useState<ApiKey | null>(null);
-  const [rotateMode, setRotateMode] = useState<"grace" | "immediate">("grace");
-  const [graceHours, setGraceHours] = useState(24);
+  const [rotateWindow, setRotateWindow] = useState<RotateWindow>("24");
   const [rotating, setRotating] = useState(false);
-  const [rotatedKey, setRotatedKey] = useState<string | null>(null);
+  const [rotatedKey, setRotatedKey] = useState<RevealedKey | null>(null);
+
+  const [revokeKey, setRevokeKey] = useState<ApiKey | null>(null);
+  const [revoking, setRevoking] = useState(false);
 
   const {
     data: keys,
@@ -88,33 +106,36 @@ export function ApiKeysPage(): JSX.Element {
     queryFn: () => fetchApi<ApiKey[]>("/admin/api-keys"),
   });
 
+  function canManage(key: ApiKey): boolean {
+    if (key.scope === "SERVER") return canWriteServer;
+    return canWrite;
+  }
+
   function openCreate(): void {
     setName("");
-    setScope("SERVER");
-    setExpiresAt("");
+    setScope("");
+    setExpiry("none");
     setCreatedKey(null);
     setCreateOpen(true);
   }
 
   function openRotate(key: ApiKey): void {
     setRotateKey(key);
-    setRotateMode("grace");
-    setGraceHours(24);
+    setRotateWindow("24");
     setRotatedKey(null);
   }
 
   async function handleCreate(): Promise<void> {
     setCreating(true);
     try {
+      const days = expiry === "none" ? null : Number(expiry);
+      const expiresAt =
+        days === null ? undefined : new Date(Date.now() + days * 86_400_000).toISOString();
       const result = await fetchApi<ApiKey & { token: string }>("/admin/api-keys", {
         method: "POST",
-        body: JSON.stringify({
-          name,
-          scope,
-          expiresAt: expiresAt ? new Date(expiresAt).toISOString() : undefined,
-        }),
+        body: JSON.stringify({ name, scope, expiresAt }),
       });
-      setCreatedKey(result.token);
+      setCreatedKey({ token: result.token, scope: result.scope as KeyScope });
       await queryClient.invalidateQueries({ queryKey: ["admin-api-keys"] });
     } finally {
       setCreating(false);
@@ -125,27 +146,75 @@ export function ApiKeysPage(): JSX.Element {
     if (!rotateKey) return;
     setRotating(true);
     try {
+      const mode = rotateWindow === "immediate" ? "immediate" : "grace";
+      const graceHours = rotateWindow === "immediate" ? undefined : Number(rotateWindow);
       const result = await fetchApi<ApiKey & { token: string }>(
         `/admin/api-keys/${rotateKey.id}/rotate`,
         {
           method: "POST",
-          body: JSON.stringify({ mode: rotateMode, graceHours }),
+          body: JSON.stringify({ mode, graceHours }),
         },
       );
-      setRotatedKey(result.token);
+      setRotatedKey({ token: result.token, scope: result.scope as KeyScope });
       await queryClient.invalidateQueries({ queryKey: ["admin-api-keys"] });
     } finally {
       setRotating(false);
     }
   }
 
-  async function handleRevoke(id: string): Promise<void> {
-    await fetchApi(`/admin/api-keys/${id}`, { method: "DELETE" });
-    void queryClient.invalidateQueries({ queryKey: ["admin-api-keys"] });
+  async function handleRevoke(): Promise<void> {
+    if (!revokeKey) return;
+    setRevoking(true);
+    try {
+      await fetchApi(`/admin/api-keys/${revokeKey.id}`, { method: "DELETE" });
+      await queryClient.invalidateQueries({ queryKey: ["admin-api-keys"] });
+    } finally {
+      setRevoking(false);
+      setRevokeKey(null);
+    }
   }
 
   async function copy(text: string): Promise<void> {
     await navigator.clipboard.writeText(text);
+  }
+
+  function renderRevealed(title: string, revealed: RevealedKey, onClose: () => void): JSX.Element {
+    return (
+      <>
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{t("apiKeys.copyNow")}</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 rounded-md border bg-muted p-3">
+            <code className="flex-1 break-all font-mono text-sm">{revealed.token}</code>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                void copy(revealed.token);
+              }}
+            >
+              <Copy className="mr-2 h-4 w-4" />
+              {t("apiKeys.copy")}
+            </Button>
+          </div>
+          {revealed.scope === "CLIENT" && (
+            <a
+              href={WIDGET_GUIDE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-sm text-primary underline-offset-4 hover:underline"
+            >
+              {t("apiKeys.widgetGuideLink")}
+            </a>
+          )}
+        </div>
+        <DialogFooter>
+          <Button onClick={onClose}>{t("common.close")}</Button>
+        </DialogFooter>
+      </>
+    );
   }
 
   return (
@@ -192,6 +261,7 @@ export function ApiKeysPage(): JSX.Element {
                   const previousExpiresAt = key.previousKeyExpiresAt
                     ? new Date(key.previousKeyExpiresAt)
                     : null;
+                  const legacy = isLegacyKey(key);
                   return (
                     <TableRow key={key.id}>
                       <TableCell>
@@ -206,9 +276,20 @@ export function ApiKeysPage(): JSX.Element {
                       </TableCell>
                       <TableCell>
                         <span className="font-mono text-sm">{key.prefix}…</span>
+                        {legacy && (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {t("apiKeys.legacyKeyHint")}
+                          </p>
+                        )}
                       </TableCell>
                       <TableCell>
-                        <Badge variant="outline">{key.scope}</Badge>
+                        {legacy ? (
+                          <Badge variant="outline" className="border-amber-500 text-amber-600">
+                            {t("apiKeys.legacyKey")}
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline">{key.scope}</Badge>
+                        )}
                       </TableCell>
                       <TableCell>
                         <Badge variant={stateVariant(state)}>{state}</Badge>
@@ -219,7 +300,7 @@ export function ApiKeysPage(): JSX.Element {
                       {canWrite && (
                         <TableCell>
                           <div className="flex items-center gap-1">
-                            {state !== "revoked" && (
+                            {state !== "revoked" && canManage(key) && (
                               <Button
                                 size="icon"
                                 variant="ghost"
@@ -231,12 +312,12 @@ export function ApiKeysPage(): JSX.Element {
                                 <RefreshCw className="h-4 w-4" />
                               </Button>
                             )}
-                            {state !== "revoked" && (
+                            {state !== "revoked" && canManage(key) && (
                               <Button
                                 size="icon"
                                 variant="ghost"
                                 onClick={() => {
-                                  void handleRevoke(key.id);
+                                  setRevokeKey(key);
                                 }}
                                 title={t("apiKeys.revoke")}
                               >
@@ -269,33 +350,9 @@ export function ApiKeysPage(): JSX.Element {
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>
           {createdKey ? (
-            <>
-              <DialogHeader>
-                <DialogTitle>{t("apiKeys.keyCreated")}</DialogTitle>
-                <DialogDescription>{t("apiKeys.copyNow")}</DialogDescription>
-              </DialogHeader>
-              <div className="flex items-center gap-2 rounded-md border bg-muted p-3">
-                <code className="flex-1 break-all font-mono text-sm">{createdKey}</code>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  onClick={() => {
-                    void copy(createdKey);
-                  }}
-                >
-                  <Copy className="h-4 w-4" />
-                </Button>
-              </div>
-              <DialogFooter>
-                <Button
-                  onClick={() => {
-                    setCreateOpen(false);
-                  }}
-                >
-                  {t("common.close")}
-                </Button>
-              </DialogFooter>
-            </>
+            renderRevealed(t("apiKeys.keyCreated"), createdKey, () => {
+              setCreateOpen(false);
+            })
           ) : (
             <>
               <DialogHeader>
@@ -310,7 +367,7 @@ export function ApiKeysPage(): JSX.Element {
                     onChange={(e) => {
                       setName(e.target.value);
                     }}
-                    placeholder="Widget key"
+                    placeholder={t("apiKeys.namePlaceholder")}
                   />
                 </div>
                 <div className="space-y-2">
@@ -318,27 +375,38 @@ export function ApiKeysPage(): JSX.Element {
                   <Select
                     value={scope}
                     onValueChange={(v) => {
-                      setScope(v as "SERVER" | "CLIENT");
+                      setScope(v as KeyScope);
+                    }}
+                  >
+                    <SelectTrigger className="w-full">
+                      <SelectValue placeholder={t("apiKeys.selectScope")} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="CLIENT">{t("apiKeys.scopeClient")}</SelectItem>
+                      {canWriteServer && (
+                        <SelectItem value="SERVER">{t("apiKeys.scopeServer")}</SelectItem>
+                      )}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label>{t("apiKeys.expiry")}</Label>
+                  <Select
+                    value={expiry}
+                    onValueChange={(v) => {
+                      setExpiry(v as Expiry);
                     }}
                   >
                     <SelectTrigger className="w-full">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="SERVER">SERVER</SelectItem>
-                      <SelectItem value="CLIENT">CLIENT</SelectItem>
+                      <SelectItem value="none">{t("apiKeys.expiryNone")}</SelectItem>
+                      <SelectItem value="30">{t("apiKeys.expiry30")}</SelectItem>
+                      <SelectItem value="90">{t("apiKeys.expiry90")}</SelectItem>
+                      <SelectItem value="365">{t("apiKeys.expiry365")}</SelectItem>
                     </SelectContent>
                   </Select>
-                </div>
-                <div className="space-y-2">
-                  <Label>{t("apiKeys.expires")} (ISO, opcional)</Label>
-                  <Input
-                    value={expiresAt}
-                    onChange={(e) => {
-                      setExpiresAt(e.target.value);
-                    }}
-                    placeholder="2027-01-01T00:00:00Z"
-                  />
                 </div>
               </div>
               <DialogFooter>
@@ -354,7 +422,7 @@ export function ApiKeysPage(): JSX.Element {
                   onClick={() => {
                     void handleCreate();
                   }}
-                  disabled={creating || !name.trim()}
+                  disabled={creating || !name.trim() || !scope}
                 >
                   <KeyRound className="mr-2 h-4 w-4" />
                   {t("common.create")}
@@ -374,33 +442,9 @@ export function ApiKeysPage(): JSX.Element {
       >
         <DialogContent>
           {rotatedKey ? (
-            <>
-              <DialogHeader>
-                <DialogTitle>{t("apiKeys.keyRotated")}</DialogTitle>
-                <DialogDescription>{t("apiKeys.copyNow")}</DialogDescription>
-              </DialogHeader>
-              <div className="flex items-center gap-2 rounded-md border bg-muted p-3">
-                <code className="flex-1 break-all font-mono text-sm">{rotatedKey}</code>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  onClick={() => {
-                    void copy(rotatedKey);
-                  }}
-                >
-                  <Copy className="h-4 w-4" />
-                </Button>
-              </div>
-              <DialogFooter>
-                <Button
-                  onClick={() => {
-                    setRotateKey(null);
-                  }}
-                >
-                  {t("common.close")}
-                </Button>
-              </DialogFooter>
-            </>
+            renderRevealed(t("apiKeys.keyRotated"), rotatedKey, () => {
+              setRotateKey(null);
+            })
           ) : (
             <>
               <DialogHeader>
@@ -409,36 +453,24 @@ export function ApiKeysPage(): JSX.Element {
               </DialogHeader>
               <div className="space-y-4">
                 <div className="space-y-2">
-                  <Label>{t("apiKeys.mode")}</Label>
+                  <Label>{t("apiKeys.rotationWindow")}</Label>
                   <Select
-                    value={rotateMode}
+                    value={rotateWindow}
                     onValueChange={(v) => {
-                      setRotateMode(v as "grace" | "immediate");
+                      setRotateWindow(v as RotateWindow);
                     }}
                   >
                     <SelectTrigger className="w-full">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="grace">{t("apiKeys.grace")}</SelectItem>
-                      <SelectItem value="immediate">{t("apiKeys.immediate")}</SelectItem>
+                      <SelectItem value="immediate">{t("apiKeys.rotateImmediate")}</SelectItem>
+                      <SelectItem value="24">{t("apiKeys.rotate24h")}</SelectItem>
+                      <SelectItem value="72">{t("apiKeys.rotate3d")}</SelectItem>
+                      <SelectItem value="168">{t("apiKeys.rotate7d")}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
-                {rotateMode === "grace" && (
-                  <div className="space-y-2">
-                    <Label>{t("apiKeys.graceHours")}</Label>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={168}
-                      value={graceHours}
-                      onChange={(e) => {
-                        setGraceHours(Number(e.target.value));
-                      }}
-                    />
-                  </div>
-                )}
               </div>
               <DialogFooter>
                 <Button
@@ -461,6 +493,41 @@ export function ApiKeysPage(): JSX.Element {
               </DialogFooter>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Revoke confirmation dialog */}
+      <Dialog
+        open={revokeKey !== null}
+        onOpenChange={(open) => {
+          if (!open) setRevokeKey(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("apiKeys.revokeConfirmTitle")}</DialogTitle>
+            <DialogDescription>{t("apiKeys.revokeConfirmDesc")}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setRevokeKey(null);
+              }}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                void handleRevoke();
+              }}
+              disabled={revoking}
+            >
+              <Trash2 className="mr-2 h-4 w-4" />
+              {t("apiKeys.revoke")}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

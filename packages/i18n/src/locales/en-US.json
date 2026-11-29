@@ -326,10 +326,26 @@
     "keyRotated": "Key rotated",
     "rotateTitle": "Rotate key",
     "rotateDescription": "The new key works immediately; the previous one may stay valid during a grace period.",
-    "mode": "Mode",
-    "grace": "Grace period",
-    "immediate": "Immediate",
-    "graceHours": "Grace period (hours)"
+    "namePlaceholder": "e.g. Store widget",
+    "selectScope": "Select the key type",
+    "copy": "Copy",
+    "scopeClient": "For the widget on your website (public, only shows the catalog)",
+    "scopeServer": "For your sales system or server (private, never put it on your website)",
+    "expiry": "Expiration",
+    "expiryNone": "No expiration",
+    "expiry30": "30 days",
+    "expiry90": "90 days",
+    "expiry365": "1 year",
+    "rotationWindow": "Rotation window",
+    "rotateImmediate": "Immediately (if the key was leaked)",
+    "rotate24h": "In 24 hours",
+    "rotate3d": "In 3 days",
+    "rotate7d": "In 7 days",
+    "revokeConfirmTitle": "Revoke this key?",
+    "revokeConfirmDesc": "Integrations using this key will stop working immediately. This action cannot be undone.",
+    "legacyKey": "Legacy key: rotate it",
+    "legacyKeyHint": "It was created before secure key storage. Rotate it to get a new, secure key.",
+    "widgetGuideLink": "View the widget integration guide"
   },
   "widget": {
     "signInPrompt": "Sign in to view your loyalty rewards",
@@ -570,7 +586,8 @@
     "INVALID_CREDENTIALS": "Invalid email or password",
     "ADJUST_LIMIT_EXCEEDED": "Adjustment exceeds the allowed limit",
     "ADJUST_COMMENT_REQUIRED": "A comment of at least 10 characters is required",
-    "ADJUST_SELF_DECIDE": "You cannot decide on your own adjustments"
+    "ADJUST_SELF_DECIDE": "You cannot decide on your own adjustments",
+    "API_KEY_REVOKED": "This key was already revoked and cannot be rotated"
   },
   "pointAdjustments": {
     "title": "Point adjustments",
