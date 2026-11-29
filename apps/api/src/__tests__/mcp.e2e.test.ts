@@ -10,8 +10,7 @@ import {
 } from "@loyaltyos/mcp-server/testing";
 
 import { buildApp } from "../app.js";
-import { generateToken } from "../lib/personal-access-token.js";
-import { createTestAdmin, deleteTestAdmin } from "./helpers/test-admin.js";
+import { createTestAdmin, deleteTestAdmin, mintPat } from "./helpers/test-admin.js";
 
 // Real-API E2E for the MCP server (issue #48, PR B). Boots the actual Fastify
 // app against Postgres, mints a personal access token per role, and drives each
@@ -47,21 +46,6 @@ let couponCode: string;
 const clients: Record<AdminRole, LoyaltyOSClient> = {} as Record<AdminRole, LoyaltyOSClient>;
 const mcps: Record<AdminRole, InMemoryMcp> = {} as Record<AdminRole, InMemoryMcp>;
 
-async function mintPat(adminUserId: string, role: AdminRole, name: string): Promise<string> {
-  const { token, tokenHash, prefix } = generateToken();
-  await prisma.personalAccessToken.create({
-    data: {
-      adminUserId,
-      name,
-      tokenHash,
-      prefix,
-      role,
-      expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-    },
-  });
-  return token;
-}
-
 beforeAll(async () => {
   app = await buildApp({ logger: false });
   await app.ready();
@@ -73,8 +57,9 @@ beforeAll(async () => {
 
   const password = `pw-${suffix}`;
   const admins: Record<AdminRole, string> = {} as Record<AdminRole, string>;
+  const memberships: Record<AdminRole, string> = {} as Record<AdminRole, string>;
   for (const role of ROLES) {
-    const { admin } = await createTestAdmin(prisma, {
+    const { admin, membership } = await createTestAdmin(prisma, {
       email: `mcp-${role.toLowerCase()}-${suffix}@loyaltyos.dev`,
       name: `MCP ${role}`,
       password,
@@ -82,6 +67,7 @@ beforeAll(async () => {
       programId,
     });
     admins[role] = admin.id;
+    memberships[role] = membership.id;
   }
 
   const member = await prisma.member.create({
@@ -167,7 +153,12 @@ beforeAll(async () => {
   const baseUrl = `http://127.0.0.1:${port}`;
 
   for (const role of ROLES) {
-    const token = await mintPat(admins[role], role, `mcp-e2e-${role.toLowerCase()}`);
+    const token = await mintPat(prisma, {
+      membershipId: memberships[role],
+      adminUserId: admins[role],
+      role,
+      name: `mcp-e2e-${role.toLowerCase()}`,
+    });
     clients[role] = new LoyaltyOSClient(baseUrl, token);
     mcps[role] = await createInMemoryMcp(clients[role]);
   }

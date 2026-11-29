@@ -8,6 +8,7 @@ import type {
 } from "@prisma/client";
 
 import { createAdminUser } from "../../admin-create.js";
+import { generateToken } from "../../lib/personal-access-token.js";
 import { DEFAULT_ORG_ID } from "../../lib/tenancy-users.js";
 
 // Shared test fixture for PR 7: admin identity now lives on the tenancy `User` +
@@ -46,6 +47,33 @@ export async function createTestAdmin(
     where: { userId_organizationId: { userId: user.id, organizationId: DEFAULT_ORG_ID } },
   });
   return { admin, user, membership, password: input.password };
+}
+
+// Mints a personal access token bound to a membership (PR 8). `adminUserId` is
+// the retained nullable bridge for the TENANCY_ADMIN_AUTH=legacy rollback; pass
+// it when the token must also authenticate in legacy mode.
+export async function mintPat(
+  prisma: PrismaClient,
+  input: {
+    membershipId: string;
+    adminUserId?: string | null;
+    role: AdminRole;
+    name?: string;
+  },
+): Promise<string> {
+  const { token, tokenHash, prefix } = generateToken();
+  await prisma.personalAccessToken.create({
+    data: {
+      membershipId: input.membershipId,
+      adminUserId: input.adminUserId ?? null,
+      name: input.name ?? `pat-${Date.now().toString()}`,
+      tokenHash,
+      prefix,
+      role: input.role,
+      expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+    },
+  });
+  return token;
 }
 
 // Deletes the whole identity (User cascades membership + admin sessions; the

@@ -12,11 +12,7 @@ import type { FastifyInstance } from "fastify";
 import fp from "fastify-plugin";
 
 import { prisma } from "../db.js";
-import {
-  resolveAdminUserByEmail,
-  resolveUserByEmail,
-  resolveUserIdForAdminUser,
-} from "../lib/admin-user-bridge.js";
+import { resolveAdminUserByEmail, resolveUserIdForAdminUser } from "../lib/admin-user-bridge.js";
 import type { AuditActor } from "../lib/audit.js";
 import { adminAuthMode, adminLucia } from "../lib/auth/admin-lucia.js";
 import { lucia } from "../lib/auth/lucia.js";
@@ -252,7 +248,7 @@ async function authPluginImpl(app: FastifyInstance): Promise<void> {
     if (bearerToken.startsWith(PAT_PREFIX)) {
       const token = await prisma.personalAccessToken.findUnique({
         where: { tokenHash: hashToken(bearerToken) },
-        include: { adminUser: true },
+        include: { membership: { include: { user: true } }, adminUser: true },
       });
 
       if (!token || token.revokedAt) {
@@ -261,47 +257,47 @@ async function authPluginImpl(app: FastifyInstance): Promise<void> {
       if (token.expiresAt < new Date()) {
         throw Object.assign(new Error("Token has expired"), { statusCode: 401 });
       }
-      if (!token.adminUser.isActive) {
-        throw Object.assign(new Error("Token owner is inactive"), { statusCode: 401 });
-      }
 
-      const tokenProgramId = request.headers["x-program-id"] as string | undefined;
-      const mode = adminAuthMode();
-
-      if (mode === "user") {
-        // PAT stays bound to the owner's org/program: resolve the owner's User via
-        // the email bridge, read the default membership for role/org, and reject
-        // any cross-program `X-Program-Id`.
-        const ownerUser = await resolveUserByEmail(prisma, token.adminUser.email);
-        if (!ownerUser || ownerUser.status !== "ACTIVE") {
+      if (adminAuthMode() === "user") {
+        // PAT is bound to a membership (PR 8). The effective role is
+        // min(token.role, membership.role) and the program scope comes from the
+        // membership, both read fresh here so deactivating or demoting the
+        // membership/User blocks the very next request.
+        const membership = token.membership;
+        if (membership.status !== "ACTIVE") {
           throw new LoyaltyError("UNAUTHORIZED", 401);
         }
-        const membership = await resolveDefaultMembership(prisma, {
-          id: ownerUser.id,
-          email: ownerUser.email,
-        });
-        if (!membership || membership.status !== "ACTIVE") {
+        if (membership.user.status !== "ACTIVE") {
           throw new LoyaltyError("UNAUTHORIZED", 401);
         }
-        if (tokenProgramId && tokenProgramId !== token.adminUser.programId) {
-          throw new LoyaltyError("FORBIDDEN", 403);
-        }
 
-        request.userId = ownerUser.id;
-        request.adminId = token.adminUser.id;
+        const adminUser = await resolveAdminUserByEmail(prisma, membership.user.email);
+        const programId = await resolveSessionProgramId(
+          membership,
+          null, // no persisted program for a PAT
+          request.headers["x-program-id"] as string | undefined,
+          adminUser?.programId ?? null, // default program = owner's AdminUser program
+        );
+
+        request.userId = membership.userId;
+        request.adminId = adminUser?.id ?? null;
         request.adminRole = minAdminRole(token.role, membership.role);
         request.organizationId = membership.organizationId;
-        request.programId = token.adminUser.programId;
+        request.programId = programId ?? "";
         request.apiKeyScope = "SERVER";
         request.patId = token.id;
         request.actor = {
           type: "ADMIN_USER",
-          id: ownerUser.id,
+          id: membership.userId,
           patId: token.id,
-          adminUserId: token.adminUser.id,
+          adminUserId: adminUser?.id ?? null,
         };
       } else {
         // legacy: PAT bound to owner's AdminUser (unchanged behavior).
+        if (!token.adminUser?.isActive) {
+          throw Object.assign(new Error("Token owner is inactive"), { statusCode: 401 });
+        }
+        const tokenProgramId = request.headers["x-program-id"] as string | undefined;
         if (tokenProgramId && tokenProgramId !== token.adminUser.programId) {
           throw new LoyaltyError("FORBIDDEN", 403);
         }

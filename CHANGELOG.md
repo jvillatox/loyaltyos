@@ -45,6 +45,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   switch). `TENANCY_ADMIN_AUTH` selects the flow: `user` (default) or `legacy`
   (the previous `AdminUser`-backed behavior, where the org endpoints return 404).
 
+- **Personal access tokens are now bound to the tenancy membership.** PATs resolve
+  `PersonalAccessToken.membershipId → OrganizationMembership` instead of
+  `adminUserId → AdminUser` by email. The effective role is
+  `min(token.role, membership.role)` read fresh on every request (deactivating or
+  demoting the membership blocks the very next request), and the program scope
+  comes from `membership.programIds` (whole-org when empty) — a PAT can never
+  switch org or touch a program outside its membership. The legacy `adminUserId`
+  column is retained nullable (`ON DELETE SET NULL`) so the same token keeps
+  working under `TENANCY_ADMIN_AUTH=legacy`; it is scheduled for removal in a
+  later contract PR. `AuditLog` gains a plain-text `patId` column (no foreign key)
+  so history survives a cascaded token delete.
+
 ### Upgrade notes
 
 1. **The v1.9.3 → this-release upgrade is automatic.** The
@@ -67,6 +79,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    provisioned admin may not — have a DBA run the equivalent SQL from
    `docs/design/tenancy.md` §2.3 once, then leave `LOYALTYOS_APP_DB_PASSWORD`
    unset to skip re-provisioning.
+5. **Existing PATs are re-bound to their membership automatically.** The
+   `pat_membership_binding` migration maps each `PersonalAccessToken` to the
+   membership of its owner's `User` in the organization of the owner's
+   `AdminUser.programId` (falling back to the oldest membership), so existing
+   tokens keep working without re-issue. A token whose owner has no membership at
+   all is dropped (it could no longer authenticate). `adminUserId` stays as a
+   nullable legacy bridge and will be removed in a later contract PR.
 
 ## [1.9.3] - 2026-11-26
 

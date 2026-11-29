@@ -1,12 +1,13 @@
-import type { AdminUser, User } from "@prisma/client";
+import type { AdminUser } from "@prisma/client";
 
 import type { TenantDb } from "./tenancy-users.js";
 
 // Bridge between the legacy AdminUser row and the tenancy identity `User`.
 // `User.email` and `AdminUser.email` are both unique and kept in sync by the
-// mirrors, so the mapping is deterministic 1:1 (docs/design/tenancy.md §7). PAT
-// rebinding to a User membership is deferred to PR 8; until then PATs resolve
-// their owner through this email bridge.
+// mirrors, so the mapping is deterministic 1:1 (docs/design/tenancy.md §7).
+// PATs are bound to a membership (PR 8) but `adminUserId` is retained as a
+// nullable SetNull bridge for the TENANCY_ADMIN_AUTH=legacy rollback, so these
+// helpers still resolve the AdminUser side of that bridge.
 
 export async function resolveAdminUserByEmail(
   db: TenantDb,
@@ -33,10 +34,4 @@ export async function resolveUserIdForAdminUser(
     select: { id: true },
   });
   return user?.id ?? null;
-}
-
-// Inverse of `resolveUserIdForAdminUser`: the identity-root User for an email.
-// Used by the PAT branch to load the owner's User + membership.
-export async function resolveUserByEmail(db: TenantDb, email: string): Promise<User | null> {
-  return db.user.findUnique({ where: { email } });
 }

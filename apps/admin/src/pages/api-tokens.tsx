@@ -45,7 +45,7 @@ interface ApiToken {
   lastUsedAt: string | null;
   revokedAt: string | null;
   createdAt: string;
-  adminUser?: { email: string };
+  membership?: { user?: { email: string } };
 }
 
 function tokenState(token: ApiToken): "active" | "revoked" | "expired" {
@@ -155,9 +155,9 @@ export function ApiTokensPage(): JSX.Element {
                   <TableRow key={token.id}>
                     <TableCell>
                       <span className="font-medium">{token.name}</span>
-                      {token.adminUser?.email ? (
+                      {token.membership?.user?.email ? (
                         <span className="ml-2 text-xs text-muted-foreground">
-                          {token.adminUser.email}
+                          {token.membership.user.email}
                         </span>
                       ) : null}
                     </TableCell>

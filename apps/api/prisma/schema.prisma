@@ -907,24 +907,29 @@ model OrganizationMembership {
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
+  personalAccessTokens PersonalAccessToken[]
+
   @@unique([userId, organizationId])
   @@index([organizationId, status])
 }
 
 model PersonalAccessToken {
-  id          String    @id @default(cuid())
-  adminUserId String
-  name        String
-  tokenHash   String    @unique
-  prefix      String
-  role        AdminRole
-  expiresAt   DateTime
-  lastUsedAt  DateTime?
-  revokedAt   DateTime?
-  createdAt   DateTime  @default(now())
+  id           String    @id @default(cuid())
+  membershipId String
+  adminUserId  String?
+  name         String
+  tokenHash    String    @unique
+  prefix       String
+  role         AdminRole
+  expiresAt    DateTime
+  lastUsedAt   DateTime?
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
 
-  adminUser AdminUser @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+  membership OrganizationMembership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  adminUser  AdminUser?            @relation(fields: [adminUserId], references: [id], onDelete: SetNull)
 
+  @@index([membershipId])
   @@index([adminUserId])
 }
 
@@ -1032,6 +1037,7 @@ model AuditLog {
   programId      String
   organizationId String?
   adminUserId    String?
+  patId          String?
   actorType      AuditActorType @default(API_KEY)
   actorId        String         @default("legacy-unknown")
   action         AuditAction
@@ -1048,6 +1054,7 @@ model AuditLog {
 
   @@index([programId])
   @@index([adminUserId])
+  @@index([patId])
   @@index([actorType, actorId])
   @@index([entityType, entityId])
   @@index([createdAt])

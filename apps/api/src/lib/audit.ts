@@ -8,7 +8,7 @@ export interface AuditActor {
   // The identity that acted. For an admin session this is the tenancy `User.id`
   // (PR 7); for API keys, members, and the system it is their own id.
   id: string;
-  /** Set when the actor is a personal access token; recorded as metadata.patId. */
+  /** Set when the actor is a personal access token; recorded in AuditLog.patId and metadata.patId. */
   patId?: string;
   // Legacy AdminUser.id bridge. Only set for ADMIN_USER actors that have an
   // AdminUser mirror; the AuditLog.adminUserId FK (SetNull) references AdminUser,
@@ -34,6 +34,7 @@ export async function audit(
       actorType: actor.type,
       actorId: actor.id,
       adminUserId: actor.type === "ADMIN_USER" ? (actor.adminUserId ?? null) : null,
+      patId: actor.patId ?? null,
       action,
       entityType,
       entityId,

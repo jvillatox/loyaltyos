@@ -4,7 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../app.js";
-import { createTestAdmin, deleteTestAdmin } from "./helpers/test-admin.js";
+import { createTestAdmin, deleteTestAdmin, mintPat } from "./helpers/test-admin.js";
 
 // Personal access tokens (issue #48, PR B). A token is minted once by an admin
 // session, shown exactly once, and thereafter acts as that admin with an
@@ -28,10 +28,19 @@ interface CreatedToken {
   prefix: string;
 }
 
+// Each login consumes a slot in the `/admin/login` rate limit (max 5/min, keyed
+// by IP). Assign a unique remoteAddress per login so tests never trip the limit.
+let ipCounter = 0;
+function nextIp(): string {
+  ipCounter += 1;
+  return `10.21.${ipCounter}.1`;
+}
+
 async function loginAs(email: string, password: string): Promise<string> {
   const login = await app.inject({
     method: "POST",
     url: "/api/v1/admin/login",
+    remoteAddress: nextIp(),
     payload: { email, password },
   });
   expect(login.statusCode).toBe(200);
@@ -399,7 +408,7 @@ describe("no tokenHash leaks from /admin/tokens", () => {
 });
 
 describe("DELETE /admin/tokens authorization", () => {
-  it("returns 404 for a token owned by another program", async () => {
+  it("returns 403 when a program-limited SUPER_ADMIN revokes a token in another program of the same org", async () => {
     const password = `pw-other-${suffix}`;
     const { admin: otherAdmin } = await createTestAdmin(prisma, {
       email: `pat-other-${suffix}@loyaltyos.dev`,
@@ -411,12 +420,62 @@ describe("DELETE /admin/tokens authorization", () => {
     const otherCookie = await loginAs(otherAdmin.email, password);
     const created = await createToken(otherCookie, "ANALYST", `other-program-${suffix}`);
 
+    // superAdmin's membership is program-limited (programIds = [programId]), so a
+    // token scoped to [otherProgramId] is out of scope — same org, so 403 not 404.
     const res = await app.inject({
       method: "DELETE",
       url: `/api/v1/admin/tokens/${created.id}`,
       headers: { cookie: superAdminCookie },
     });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it("returns 404 for a token owned by another organization", async () => {
+    const orgId = `org_pat_other_${suffix}`;
+    const crossProgramId = `prog_pat_cross_${suffix}`;
+    await prisma.organization.create({ data: { id: orgId, name: `PAT Other Org ${suffix}` } });
+    await prisma.program.create({
+      data: { id: crossProgramId, name: `PAT Cross ${suffix}`, organizationId: orgId },
+    });
+
+    const email = `pat-cross-${suffix}@loyaltyos.dev`;
+    const { user, admin } = await createTestAdmin(prisma, {
+      email,
+      name: "PAT Cross Admin",
+      password: "pw-cross",
+      role: "SUPER_ADMIN",
+      programId: crossProgramId,
+    });
+    // createTestAdmin binds the membership to org_default; add a second membership
+    // in the cross org and mint a token against it so the token lives in another org.
+    const crossMembership = await prisma.organizationMembership.create({
+      data: {
+        userId: user.id,
+        organizationId: orgId,
+        role: "SUPER_ADMIN",
+        programIds: [crossProgramId],
+        status: "ACTIVE",
+      },
+    });
+    await mintPat(prisma, {
+      membershipId: crossMembership.id,
+      adminUserId: admin.id,
+      role: "SUPER_ADMIN",
+    });
+    const pat = await prisma.personalAccessToken.findFirstOrThrow({
+      where: { membershipId: crossMembership.id },
+    });
+
+    const res = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/admin/tokens/${pat.id}`,
+      headers: { cookie: superAdminCookie },
+    });
     expect(res.statusCode).toBe(404);
+
+    await deleteTestAdmin(prisma, email);
+    await prisma.program.deleteMany({ where: { id: crossProgramId } }).catch(() => {});
+    await prisma.organization.deleteMany({ where: { id: orgId } }).catch(() => {});
   });
 
   it("returns 403 when a non-SUPER_ADMIN revokes another admin's token in the same program", async () => {
@@ -432,6 +491,194 @@ describe("DELETE /admin/tokens authorization", () => {
       method: "DELETE",
       url: `/api/v1/admin/tokens/${created.id}`,
       headers: { cookie: operatorCookie },
+    });
+    expect(res.statusCode).toBe(403);
+  });
+});
+
+describe("PAT membership binding (PR 8)", () => {
+  it("a disabled membership blocks the next PAT request with 401", async () => {
+    const password = `pw-mem-${suffix}`;
+    const { admin, membership } = await createTestAdmin(prisma, {
+      email: `pat-mem-${suffix}@loyaltyos.dev`,
+      name: "PAT Membership",
+      password,
+      role: "OPERATOR",
+      programId,
+    });
+    const cookie = await loginAs(admin.email, password);
+    const created = await createToken(cookie, "OPERATOR", `mem-${suffix}`);
+
+    await prisma.organizationMembership.update({
+      where: { id: membership.id },
+      data: { status: "DISABLED" },
+    });
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/v1/admin/campaigns",
+      headers: { authorization: `Bearer ${created.token}` },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("a PAT without X-Program-Id defaults to the owner's AdminUser program, not the first scoped program", async () => {
+    const password = `pw-default-${suffix}`;
+    const { admin, membership } = await createTestAdmin(prisma, {
+      email: `pat-default-${suffix}@loyaltyos.dev`,
+      name: "PAT Default",
+      password,
+      role: "OPERATOR",
+      programId,
+    });
+    // Expand scope to two programs, listing the *other* program first, while the
+    // AdminUser mirror keeps pointing at `programId`.
+    await prisma.organizationMembership.update({
+      where: { id: membership.id },
+      data: { programIds: [otherProgramId, programId] },
+    });
+
+    const cookie = await loginAs(admin.email, password);
+    const created = await createToken(cookie, "OPERATOR", `default-${suffix}`);
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/v1/admin/me",
+      headers: { authorization: `Bearer ${created.token}` },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.programId).toBe(programId);
+  });
+
+  it("the same PAT authenticates in both user and legacy modes", async () => {
+    const created = await createToken(superAdminCookie, "OPERATOR", `dual-${suffix}`);
+
+    const userRes = await app.inject({
+      method: "GET",
+      url: "/api/v1/admin/me",
+      headers: { authorization: `Bearer ${created.token}` },
+    });
+    expect(userRes.statusCode).toBe(200);
+    expect(userRes.json().data.programId).toBe(programId);
+
+    process.env.TENANCY_ADMIN_AUTH = "legacy";
+    try {
+      const legacyRes = await app.inject({
+        method: "GET",
+        url: "/api/v1/admin/me",
+        headers: { authorization: `Bearer ${created.token}` },
+      });
+      expect(legacyRes.statusCode).toBe(200);
+      expect(legacyRes.json().data.programId).toBe(programId);
+    } finally {
+      process.env.TENANCY_ADMIN_AUTH = "user";
+    }
+  });
+
+  it("keeps patId and actorId after the membership (and its PAT) are cascade-deleted", async () => {
+    const email = `pat-audit-${suffix}@loyaltyos.dev`;
+    const { user, admin, membership } = await createTestAdmin(prisma, {
+      email,
+      name: "PAT Audit",
+      password: "pw-audit",
+      role: "OPERATOR",
+      programId,
+    });
+    await mintPat(prisma, {
+      membershipId: membership.id,
+      adminUserId: admin.id,
+      role: "OPERATOR",
+    });
+    const pat = await prisma.personalAccessToken.findFirstOrThrow({
+      where: { membershipId: membership.id },
+    });
+
+    // Simulate the audit row a PAT request writes: the auth plugin sets
+    // actor.patId = token.id and actor.id = membership.userId, and audit() records
+    // both (patId as plain text, no FK).
+    await prisma.auditLog.create({
+      data: {
+        programId,
+        organizationId: "org_default",
+        actorType: "ADMIN_USER",
+        actorId: user.id,
+        adminUserId: admin.id,
+        patId: pat.id,
+        action: "OTHER",
+        entityType: "personal_access_token",
+        entityId: pat.id,
+      },
+    });
+
+    // Deleting the membership cascades to the PAT (onDelete: Cascade)...
+    await prisma.organizationMembership.delete({ where: { id: membership.id } });
+    expect(await prisma.personalAccessToken.findUnique({ where: { id: pat.id } })).toBeNull();
+
+    // ...but the audit row survives with its plain-text patId and the User.id actor.
+    const row = await prisma.auditLog.findFirstOrThrow({ where: { patId: pat.id } });
+    expect(row.actorId).toBe(user.id);
+    expect(row.patId).toBe(pat.id);
+
+    await deleteTestAdmin(prisma, email);
+  });
+});
+
+describe("PAT scope for SUPER_ADMIN (PR 8)", () => {
+  it("a whole-org SUPER_ADMIN can revoke a token in another program of the same org", async () => {
+    const password = `pw-whole-${suffix}`;
+    const { admin: wholeAdmin, membership: wholeMembership } = await createTestAdmin(prisma, {
+      email: `pat-whole-${suffix}@loyaltyos.dev`,
+      name: "PAT Whole",
+      password,
+      role: "SUPER_ADMIN",
+      programId,
+    });
+    await prisma.organizationMembership.update({
+      where: { id: wholeMembership.id },
+      data: { programIds: [] },
+    });
+    const wholeCookie = await loginAs(wholeAdmin.email, password);
+
+    const { admin: otherAdmin } = await createTestAdmin(prisma, {
+      email: `pat-whole-other-${suffix}@loyaltyos.dev`,
+      name: "PAT Whole Other",
+      password: "pw-whole-other",
+      role: "OPERATOR",
+      programId: otherProgramId,
+    });
+    const otherCookie = await loginAs(otherAdmin.email, "pw-whole-other");
+    const created = await createToken(otherCookie, "OPERATOR", `whole-other-${suffix}`);
+
+    const res = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/admin/tokens/${created.id}`,
+      headers: { cookie: wholeCookie },
+    });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it("a program-limited SUPER_ADMIN cannot revoke a whole-org membership's token", async () => {
+    const password = `pw-whole2-${suffix}`;
+    const { admin: wholeAdmin, membership: wholeMembership } = await createTestAdmin(prisma, {
+      email: `pat-whole2-${suffix}@loyaltyos.dev`,
+      name: "PAT Whole 2",
+      password,
+      role: "OPERATOR",
+      programId,
+    });
+    await prisma.organizationMembership.update({
+      where: { id: wholeMembership.id },
+      data: { programIds: [] },
+    });
+    const wholeCookie = await loginAs(wholeAdmin.email, password);
+    const created = await createToken(wholeCookie, "OPERATOR", `whole2-${suffix}`);
+
+    // superAdmin's membership is program-limited (programIds = [programId]); it
+    // must not revoke a token owned by a whole-org membership (empty programIds).
+    const res = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/admin/tokens/${created.id}`,
+      headers: { cookie: superAdminCookie },
     });
     expect(res.statusCode).toBe(403);
   });

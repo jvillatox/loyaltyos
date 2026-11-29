@@ -70,6 +70,42 @@ describe("audit()", () => {
     expect(call.data.adminUserId).toBe("admin-99");
   });
 
+  it("writes patId to the column and metadata from actor.patId", async () => {
+    mockPrisma.auditLog.create.mockResolvedValue({});
+
+    await audit(
+      "prog-1",
+      { type: "ADMIN_USER", id: "user-7", adminUserId: "admin-99", patId: "pat-42" },
+      "OTHER",
+      "personal_access_token",
+      "pat-42",
+    );
+
+    expect(mockPrisma.auditLog.create).toHaveBeenCalledTimes(1);
+    const call = mockPrisma.auditLog.create.mock.calls[0]?.[0] as {
+      data: { patId: string | null; metadata: { patId?: string } };
+    };
+    expect(call.data.patId).toBe("pat-42");
+    expect(call.data.metadata.patId).toBe("pat-42");
+  });
+
+  it("sets patId to null when the actor has no patId", async () => {
+    mockPrisma.auditLog.create.mockResolvedValue({});
+
+    await audit(
+      "prog-1",
+      { type: "API_KEY", id: "key-5" },
+      "DELETE_WEBHOOK",
+      "WebhookSubscription",
+      "wh-2",
+    );
+
+    const call = mockPrisma.auditLog.create.mock.calls[0]?.[0] as {
+      data: { patId: string | null };
+    };
+    expect(call.data.patId).toBeNull();
+  });
+
   it("sets adminUserId to null when actorType is API_KEY", async () => {
     mockPrisma.auditLog.create.mockResolvedValue({});
 
