@@ -185,6 +185,20 @@ describe("API key lifecycle", () => {
     expect(ids).toContain(own.id);
     expect(ids).not.toContain(otherRow.id);
   });
+
+  it("rejects a past expiresAt with 400", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/v1/admin/api-keys",
+      headers: { cookie: superAdminCookie },
+      payload: {
+        name: `past-${suffix}`,
+        scope: "SERVER",
+        expiresAt: new Date(Date.now() - 86_400_000).toISOString(),
+      },
+    });
+    expect(res.statusCode).toBe(400);
+  });
 });
 
 describe("API key rotation", () => {
@@ -237,6 +251,26 @@ describe("API key rotation", () => {
     expect((await apiKeyProbe(created.token)).statusCode).toBe(401);
     expect((await apiKeyProbe(first.token)).statusCode).toBe(200);
     expect((await apiKeyProbe(second.token)).statusCode).toBe(200);
+  });
+
+  it("rotating a revoked key returns 409 and mints no secret", async () => {
+    const created = await createKey(superAdminCookie, `revoked-rotate-${suffix}`);
+
+    const del = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/admin/api-keys/${created.id}`,
+      headers: { cookie: superAdminCookie },
+    });
+    expect(del.statusCode).toBe(200);
+
+    const rotate = await app.inject({
+      method: "POST",
+      url: `/api/v1/admin/api-keys/${created.id}/rotate`,
+      headers: { cookie: superAdminCookie },
+      payload: { mode: "immediate" },
+    });
+    expect(rotate.statusCode).toBe(409);
+    expect(rotate.body).not.toContain("token");
   });
 });
 
@@ -300,5 +334,41 @@ describe("API key authorization", () => {
     });
     expect(res.statusCode).toBe(201);
     expect(res.json().data.token.startsWith("loak_")).toBe(true);
+  });
+
+  it("an OPERATOR cannot create a SERVER key", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/v1/admin/api-keys",
+      headers: { cookie: operatorCookie },
+      payload: { name: `op-server-${suffix}`, scope: "SERVER" },
+    });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it("an OPERATOR cannot rotate or revoke a SERVER key", async () => {
+    const created = await createKey(superAdminCookie, `server-guard-${suffix}`);
+
+    const rotate = await app.inject({
+      method: "POST",
+      url: `/api/v1/admin/api-keys/${created.id}/rotate`,
+      headers: { cookie: operatorCookie },
+      payload: { mode: "immediate" },
+    });
+    expect(rotate.statusCode).toBe(403);
+
+    const del = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/admin/api-keys/${created.id}`,
+      headers: { cookie: operatorCookie },
+    });
+    expect(del.statusCode).toBe(403);
+  });
+
+  it("a SUPER_ADMIN can create and rotate a SERVER key", async () => {
+    const created = await createKey(superAdminCookie, `server-admin-${suffix}`);
+    expect(created.token.startsWith("loak_")).toBe(true);
+    const rotated = await rotateKey(superAdminCookie, created.id, "immediate");
+    expect(rotated.token.startsWith("loak_")).toBe(true);
   });
 });

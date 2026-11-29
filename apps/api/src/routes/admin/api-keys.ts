@@ -1,3 +1,4 @@
+import { can } from "@loyaltyos/permissions";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 
@@ -68,6 +69,17 @@ export function adminApiKeysRoutes(app: FastifyInstance, _opts: unknown, done: (
     }
 
     const body = createApiKeySchema.parse(request.body);
+
+    // SERVER keys authenticate server-to-server integrations with full program
+    // scope; only SUPER_ADMIN may mint them. CLIENT keys (widget) are OPERATOR+.
+    if (body.scope === "SERVER" && !can(request.adminRole, "apiKeys.server.write")) {
+      throw new LoyaltyError("FORBIDDEN", 403);
+    }
+
+    if (body.expiresAt && new Date(body.expiresAt).getTime() <= Date.now()) {
+      throw new LoyaltyError("INVALID_INPUT", 400);
+    }
+
     const { token, tokenHash, prefix } = generateApiKey();
 
     const created = await prisma.apiKey.create({
@@ -103,13 +115,22 @@ export function adminApiKeysRoutes(app: FastifyInstance, _opts: unknown, done: (
 
     const existing = await prisma.apiKey.findFirst({
       where: { id, programId },
-      select: { id: true, keyHash: true },
+      select: { id: true, keyHash: true, scope: true, isActive: true },
     });
 
     // A key outside the active program is indistinguishable from one that does
     // not exist, so a caller cannot probe for another program's keys.
     if (!existing) {
       throw new LoyaltyError("NOT_FOUND", 404);
+    }
+
+    if (existing.scope === "SERVER" && !can(request.adminRole, "apiKeys.server.write")) {
+      throw new LoyaltyError("FORBIDDEN", 403);
+    }
+
+    // Rotating a revoked key must not mint a new secret.
+    if (!existing.isActive) {
+      throw new LoyaltyError("API_KEY_REVOKED", 409);
     }
 
     const graceHours = body.mode === "grace" ? (body.graceHours ?? DEFAULT_GRACE_HOURS) : null;
@@ -147,11 +168,15 @@ export function adminApiKeysRoutes(app: FastifyInstance, _opts: unknown, done: (
 
     const existing = await prisma.apiKey.findFirst({
       where: { id, programId },
-      select: { id: true, isActive: true },
+      select: { id: true, isActive: true, scope: true },
     });
 
     if (!existing) {
       throw new LoyaltyError("NOT_FOUND", 404);
+    }
+
+    if (existing.scope === "SERVER" && !can(request.adminRole, "apiKeys.server.write")) {
+      throw new LoyaltyError("FORBIDDEN", 403);
     }
 
     if (!existing.isActive) {

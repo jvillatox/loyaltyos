@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in place with an optional grace window (`previousKeyHash` +
   `previousKeyExpiresAt`, 24 h by default, 7 days max) so the previous key keeps
   working while integrations switch over; revoking invalidates both keys at once.
+  SERVER keys are SUPER*ADMIN-only (create/rotate/revoke) while CLIENT keys are
+  OPERATOR+; a past `expiresAt` is rejected at create (400) and rotating a revoked
+  key is rejected (409) without minting a secret. The admin panel flags legacy keys
+  (those not starting with `loak*`) for rotation.
 
 ### Changed
 
