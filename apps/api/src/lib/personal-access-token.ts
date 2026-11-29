@@ -25,6 +25,15 @@ export function hashToken(token: string): string {
 }
 
 /**
+ * Short, non-identifying prefix for an API key: at most one quarter of the key's
+ * length, capped at 8 characters. Mirrors the migration's
+ * `left(key, LEAST(8, length(key) / 4))`.
+ */
+export function apiKeyPrefix(key: string): string {
+  return key.slice(0, Math.min(8, Math.floor(key.length / 4)));
+}
+
+/**
  * Generate an opaque, base62-encoded secret token with a caller-supplied prefix.
  * Returns the plaintext token (shown to the caller exactly once), its SHA-256
  * hash (the only value persisted), and a short identifying prefix of the secret

@@ -5,7 +5,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../app.js";
-import { hashToken } from "../lib/personal-access-token.js";
+import { apiKeyPrefix, hashToken } from "../lib/personal-access-token.js";
 import { cleanupExpiredMemberTokens } from "../workers/member-session-tokens.js";
 
 // Member session tokens (issue #58). A SERVER-key holder mints a short-lived,
@@ -54,8 +54,22 @@ beforeAll(async () => {
   await prisma.program.create({
     data: { id: otherProgramId, name: `MST Other ${suffix}`, organizationId: "org_default" },
   });
-  await prisma.apiKey.create({ data: { programId, key: serverKey, scope: "SERVER" } });
-  await prisma.apiKey.create({ data: { programId, key: clientKey, scope: "CLIENT" } });
+  await prisma.apiKey.create({
+    data: {
+      programId,
+      keyHash: hashToken(serverKey),
+      prefix: apiKeyPrefix(serverKey),
+      scope: "SERVER",
+    },
+  });
+  await prisma.apiKey.create({
+    data: {
+      programId,
+      keyHash: hashToken(clientKey),
+      prefix: apiKeyPrefix(clientKey),
+      scope: "CLIENT",
+    },
+  });
 
   const member = await prisma.member.create({
     data: { email: `mst-${suffix}@loyaltyos.dev`, programId },

@@ -178,7 +178,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
     keyGenerator: (req) => {
       const apiKey = req.headers["x-api-key"] as string | undefined;
       if (apiKey) {
-        return apiKey;
+        return hashToken(apiKey);
       }
       const authorization = req.headers.authorization;
       const bearer = authorization?.startsWith("Bearer ")

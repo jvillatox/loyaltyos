@@ -117,10 +117,17 @@ export function adminTokensRoutes(app: FastifyInstance, _opts: unknown, done: ()
       membership: { select: { user: { select: { email: true } } } },
     } as const;
 
-    // Own tokens: any membership bound to this user, across orgs.
+    // Own tokens: memberships bound to this user in the active org only. (Consistent
+    // with DELETE, which 404s a token outside the active org rather than leaking it.)
     if (ownerRole !== "SUPER_ADMIN") {
+      const membership = await resolveRequesterMembership(request);
+      if (!membership) {
+        throw new LoyaltyError("UNAUTHORIZED", 401);
+      }
       const tokens = await prisma.personalAccessToken.findMany({
-        where: { membership: { userId: request.userId } },
+        where: {
+          membership: { userId: request.userId, organizationId: membership.organizationId },
+        },
         select,
         orderBy: { createdAt: "desc" },
       });

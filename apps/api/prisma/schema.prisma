@@ -989,7 +989,8 @@ model MemberSessionToken {
 model ApiKey {
   id         String    @id @default(cuid())
   programId  String
-  key        String    @unique
+  keyHash    String    @unique
+  prefix     String
   scope      String    @default("SERVER") // SERVER or CLIENT
   name       String?
   isActive   Boolean   @default(true)
@@ -999,7 +1000,6 @@ model ApiKey {
 
   program Program @relation(fields: [programId], references: [id], onDelete: Cascade)
 
-  @@index([key])
   @@index([programId])
 }
 

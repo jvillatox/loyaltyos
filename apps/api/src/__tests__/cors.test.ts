@@ -45,7 +45,7 @@ beforeEach(() => {
   mockPrisma.apiKey.findUnique.mockResolvedValue({
     id: "key-1",
     programId: "prog_dev",
-    key: "test-key",
+    keyHash: "test-key",
     scope: "SERVER",
     isActive: true,
     name: "Test Key",

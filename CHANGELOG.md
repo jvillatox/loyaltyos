@@ -57,6 +57,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   later contract PR. `AuditLog` gains a plain-text `patId` column (no foreign key)
   so history survives a cascaded token delete.
 
+- **API keys are now stored hashed.** `ApiKey.key` (plaintext) is replaced by
+  `keyHash` (SHA-256) + `prefix` (at most one quarter of the key, capped at 8
+  characters); the auth plugin looks up by hash, the rate limiter keys on the hash,
+  and the plaintext column is dropped in this same PR (the security goal). The seed
+  still creates the development `dev-key` and prints it once. There is still no
+  supported way to create SERVER/CLIENT keys for production — only the seed creates
+  one — which lands in the next PR (#97).
+
 ### Upgrade notes
 
 1. **The v1.9.3 → this-release upgrade is automatic.** The
@@ -86,6 +94,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    tokens keep working without re-issue. A token whose owner has no membership at
    all is dropped (it could no longer authenticate). `adminUserId` stays as a
    nullable legacy bridge and will be removed in a later contract PR.
+6. **API keys are re-hashed in place without being invalidated.** The
+   `hash_api_keys` migration rewrites each `ApiKey` row into `keyHash` (SHA-256)
+   - `prefix` (at most one quarter of the key, capped at 8 characters), then drops
+     the plaintext `key` column. Existing SERVER and CLIENT keys keep working
+     unchanged. **Rolling back to a version before this PR requires restoring the
+     `ApiKey.key` column from a backup.** Creating CLIENT keys is not yet supported
+     and arrives in the next PR (#97, API-key management).
 
 ## [1.9.3] - 2026-11-26
 

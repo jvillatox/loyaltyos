@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../app.js";
 import { expirePendingAdjustments } from "../lib/point-adjustments.js";
+import { apiKeyPrefix, hashToken } from "../lib/personal-access-token.js";
 import { createTestAdmin, deleteTestAdmin } from "./helpers/test-admin.js";
 
 let app: FastifyInstance;
@@ -84,8 +85,22 @@ beforeAll(async () => {
     data: { id: otherProgramId, name: `Adj2 ${suffix}`, organizationId: "org_default" },
   });
 
-  await prisma.apiKey.create({ data: { programId, key: serverKey, scope: "SERVER" } });
-  await prisma.apiKey.create({ data: { programId, key: clientKey, scope: "CLIENT" } });
+  await prisma.apiKey.create({
+    data: {
+      programId,
+      keyHash: hashToken(serverKey),
+      prefix: apiKeyPrefix(serverKey),
+      scope: "SERVER",
+    },
+  });
+  await prisma.apiKey.create({
+    data: {
+      programId,
+      keyHash: hashToken(clientKey),
+      prefix: apiKeyPrefix(clientKey),
+      scope: "CLIENT",
+    },
+  });
 
   const member = await prisma.member.create({
     data: { email: `adj-member-${suffix}@loyaltyos.dev`, programId, organizationId: "org_default" },

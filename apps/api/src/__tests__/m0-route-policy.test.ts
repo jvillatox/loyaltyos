@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../app.js";
 import { coalitionService } from "../lib/coalition-setup.js";
+import { apiKeyPrefix, hashToken } from "../lib/personal-access-token.js";
 import { PRINCIPALS, routePolicy } from "../lib/route-policy.js";
 import type { PolicyEntry, Principal } from "../lib/route-policy.js";
 import { createTestAdmin, deleteTestAdmin } from "./helpers/test-admin.js";
@@ -284,8 +285,22 @@ beforeAll(async () => {
     data: { id: programId, name: `M0P ${suffix}`, organizationId: "org_default" },
   });
 
-  await prisma.apiKey.create({ data: { programId, key: serverKey, scope: "SERVER" } });
-  await prisma.apiKey.create({ data: { programId, key: clientKey, scope: "CLIENT" } });
+  await prisma.apiKey.create({
+    data: {
+      programId,
+      keyHash: hashToken(serverKey),
+      prefix: apiKeyPrefix(serverKey),
+      scope: "SERVER",
+    },
+  });
+  await prisma.apiKey.create({
+    data: {
+      programId,
+      keyHash: hashToken(clientKey),
+      prefix: apiKeyPrefix(clientKey),
+      scope: "CLIENT",
+    },
+  });
 
   const member = await prisma.member.create({
     data: { email: `m0p-main-${suffix}@loyaltyos.dev`, programId, organizationId: "org_default" },
@@ -614,14 +629,20 @@ describe("M0 route policy — anonymous is rejected", () => {
 
 describe("M0 route policy — resolvePrincipal has no fallback", () => {
   it("API key with an unknown scope is denied (403) on a MUTATE route", async () => {
+    const bogusKeyValue = `bogus_${suffix}`;
     const bogusKey = await prisma.apiKey.create({
-      data: { programId, key: `bogus_${suffix}`, scope: "NOT_A_REAL_SCOPE" },
+      data: {
+        programId,
+        keyHash: hashToken(bogusKeyValue),
+        prefix: apiKeyPrefix(bogusKeyValue),
+        scope: "NOT_A_REAL_SCOPE",
+      },
     });
     try {
       const res = await app.inject({
         method: "POST",
         url: "/api/v1/events",
-        headers: { "x-api-key": bogusKey.key, "x-program-id": programId },
+        headers: { "x-api-key": bogusKeyValue, "x-program-id": programId },
         payload: { type: "page_view" },
       });
       expect(res.statusCode).toBe(403);

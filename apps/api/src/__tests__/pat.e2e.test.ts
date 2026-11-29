@@ -684,6 +684,75 @@ describe("PAT scope for SUPER_ADMIN (PR 8)", () => {
   });
 });
 
+describe("GET /admin/tokens org scoping (PR 8 fix)", () => {
+  it("a non-SUPER_ADMIN with tokens in two orgs lists only the active-org tokens", async () => {
+    const orgId = `org_pat_list_${suffix}`;
+    const crossProgramId = `prog_pat_list_${suffix}`;
+    await prisma.organization.create({ data: { id: orgId, name: `PAT List Org ${suffix}` } });
+    await prisma.program.create({
+      data: { id: crossProgramId, name: `PAT List Cross ${suffix}`, organizationId: orgId },
+    });
+
+    const email = `pat-list-${suffix}@loyaltyos.dev`;
+    const password = "pw-list";
+    const { user, admin } = await createTestAdmin(prisma, {
+      email,
+      name: "PAT List Admin",
+      password,
+      role: "OPERATOR",
+      programId,
+    });
+
+    // Token bound to the default (active) org membership.
+    const defaultMembership = await prisma.organizationMembership.findUniqueOrThrow({
+      where: { userId_organizationId: { userId: user.id, organizationId: "org_default" } },
+    });
+    await mintPat(prisma, {
+      membershipId: defaultMembership.id,
+      adminUserId: admin.id,
+      role: "OPERATOR",
+    });
+    const defaultPat = await prisma.personalAccessToken.findFirstOrThrow({
+      where: { membershipId: defaultMembership.id },
+    });
+
+    // Token bound to a second membership in another org.
+    const crossMembership = await prisma.organizationMembership.create({
+      data: {
+        userId: user.id,
+        organizationId: orgId,
+        role: "OPERATOR",
+        programIds: [crossProgramId],
+        status: "ACTIVE",
+      },
+    });
+    await mintPat(prisma, {
+      membershipId: crossMembership.id,
+      adminUserId: admin.id,
+      role: "OPERATOR",
+    });
+    const crossPat = await prisma.personalAccessToken.findFirstOrThrow({
+      where: { membershipId: crossMembership.id },
+    });
+
+    const cookie = await loginAs(email, password);
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/v1/admin/tokens",
+      headers: { cookie },
+    });
+    expect(res.statusCode).toBe(200);
+    const { data } = res.json() as { data: Array<{ id: string }> };
+    const ids = data.map((t) => t.id);
+    expect(ids).toContain(defaultPat.id);
+    expect(ids).not.toContain(crossPat.id);
+
+    await deleteTestAdmin(prisma, email);
+    await prisma.program.deleteMany({ where: { id: crossProgramId } }).catch(() => {});
+    await prisma.organization.deleteMany({ where: { id: orgId } }).catch(() => {});
+  });
+});
+
 describe("PAT on non-admin and member routes", () => {
   it("ANALYST token is 403 on POST /events", async () => {
     const created = await createToken(superAdminCookie, "ANALYST", `analyst-events-${suffix}`);

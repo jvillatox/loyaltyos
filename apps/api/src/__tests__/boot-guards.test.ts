@@ -42,7 +42,7 @@ afterEach(() => {
 describe("assertNoDefaultApiKey", () => {
   it("throws in production when an active dev-key exists", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    const db = mockDb({ id: "key-1", key: "dev-key", isActive: true });
+    const db = mockDb({ id: "key-1", keyHash: "dev-key", isActive: true });
 
     await expect(assertNoDefaultApiKey(db)).rejects.toThrow(/dev-key/);
   });
@@ -56,7 +56,7 @@ describe("assertNoDefaultApiKey", () => {
 
   it("does not throw outside production even with a dev-key", async () => {
     vi.stubEnv("NODE_ENV", "development");
-    const db = mockDb({ id: "key-1", key: "dev-key", isActive: true });
+    const db = mockDb({ id: "key-1", keyHash: "dev-key", isActive: true });
 
     await expect(assertNoDefaultApiKey(db)).resolves.toBeUndefined();
     expect(db.apiKey.findFirst).not.toHaveBeenCalled();
