@@ -987,16 +987,18 @@ model MemberSessionToken {
 }
 
 model ApiKey {
-  id         String    @id @default(cuid())
-  programId  String
-  keyHash    String    @unique
-  prefix     String
-  scope      String    @default("SERVER") // SERVER or CLIENT
-  name       String?
-  isActive   Boolean   @default(true)
-  expiresAt  DateTime?
-  lastUsedAt DateTime?
-  createdAt  DateTime  @default(now())
+  id                   String    @id @default(cuid())
+  programId            String
+  keyHash              String    @unique
+  prefix               String
+  scope                String    @default("SERVER") // SERVER or CLIENT
+  name                 String?
+  isActive             Boolean   @default(true)
+  expiresAt            DateTime?
+  lastUsedAt           DateTime?
+  previousKeyHash      String?   @unique
+  previousKeyExpiresAt DateTime?
+  createdAt            DateTime  @default(now())
 
   program Program @relation(fields: [programId], references: [id], onDelete: Cascade)
 

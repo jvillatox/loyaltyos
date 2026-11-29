@@ -4,6 +4,7 @@ import { Route, Routes } from "react-router-dom";
 import { RequireAuth } from "@/components/auth/require-auth";
 import { RequirePermission } from "@/components/auth/require-permission";
 import { AppLayout } from "@/components/layout/app-layout";
+import { ApiKeysPage } from "@/pages/api-keys";
 import { ApiTokensPage } from "@/pages/api-tokens";
 import { BadgeEditorPage } from "@/pages/badge-editor";
 import { BadgesListPage } from "@/pages/badges-list";
@@ -48,6 +49,7 @@ export function App(): JSX.Element {
         <Route index element={<DashboardPage />} />
         <Route path="/forbidden" element={<ForbiddenPage />} />
         <Route path="/api-tokens" element={<ApiTokensPage />} />
+        <Route path="/api-keys" element={<ApiKeysPage />} />
         <Route path="/members" element={<MembersListPage />} />
         <Route path="/members/:id" element={<MemberDetailPage />} />
         <Route path="/point-adjustments" element={<PointAdjustmentsPage />} />

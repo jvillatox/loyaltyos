@@ -22,6 +22,10 @@
     "admin:token:create": "tsx src/admin-token.ts create",
     "admin:token:list": "tsx src/admin-token.ts list",
     "admin:token:revoke": "tsx src/admin-token.ts revoke",
+    "admin:apikey:create": "tsx src/api-key.ts create",
+    "admin:apikey:list": "tsx src/api-key.ts list",
+    "admin:apikey:revoke": "tsx src/api-key.ts revoke",
+    "admin:apikey:rotate": "tsx src/api-key.ts rotate",
     "coalition:reencrypt": "tsx src/coalition-reencrypt.ts"
   },
   "dependencies": {

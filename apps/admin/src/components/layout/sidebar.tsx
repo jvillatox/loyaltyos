@@ -7,6 +7,7 @@ import {
   Coins,
   Gift,
   KeyRound,
+  KeySquare,
   LayoutDashboard,
   Link2,
   LogOut,
@@ -76,6 +77,7 @@ export function Sidebar(): JSX.Element {
     { to: "/coalition", label: t("navigation.coalition"), icon: Link2, permission: "read" },
     { to: "/giftcards", label: t("navigation.giftcards"), icon: Gift, permission: "read" },
     { to: "/api-tokens", label: t("navigation.apiTokens"), icon: KeyRound, permission: "read" },
+    { to: "/api-keys", label: t("navigation.apiKeys"), icon: KeySquare, permission: "read" },
     {
       to: "/point-adjustments",
       label: t("navigation.pointAdjustments"),

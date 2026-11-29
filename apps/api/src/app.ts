@@ -23,6 +23,7 @@ import { adminSessionGuard } from "./plugins/admin-session-guard.js";
 import { authPlugin } from "./plugins/auth.js";
 import { routePolicyPlugin } from "./plugins/route-policy.js";
 import { adminAiRoutes } from "./routes/admin/ai.js";
+import { adminApiKeysRoutes } from "./routes/admin/api-keys.js";
 import { adminAuthRoutes } from "./routes/admin/auth.js";
 import { adminBadgesRoutes } from "./routes/admin/badges.js";
 import { adminCampaignsRoutes } from "./routes/admin/campaigns.js";
@@ -246,6 +247,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   await app.register(adminBadgesRoutes, { prefix: "/api/v1" });
   await app.register(adminTiersRoutes, { prefix: "/api/v1" });
   await app.register(adminTokensRoutes, { prefix: "/api/v1" });
+  await app.register(adminApiKeysRoutes, { prefix: "/api/v1" });
   await app.register(adminCouponsRoutes, { prefix: "/api/v1" });
   await app.register(adminGiftCardsRoutes, { prefix: "/api/v1" });
   await app.register(adminNotificationsRoutes, { prefix: "/api/v1" });

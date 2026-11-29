@@ -366,9 +366,24 @@ async function authPluginImpl(app: FastifyInstance): Promise<void> {
       });
     }
 
-    const key = await prisma.apiKey.findUnique({
+    let key = await prisma.apiKey.findUnique({
       where: { keyHash: hashToken(apiKey) },
     });
+
+    // A rotated key keeps its previous value valid for a grace window. Accept the
+    // previous key only while the window is open (isActive && future expiry).
+    if (!key) {
+      const previous = await prisma.apiKey.findUnique({
+        where: { previousKeyHash: hashToken(apiKey) },
+      });
+      if (
+        previous?.isActive &&
+        previous.previousKeyExpiresAt &&
+        previous.previousKeyExpiresAt > new Date()
+      ) {
+        key = previous;
+      }
+    }
 
     if (!key?.isActive) {
       throw Object.assign(new Error("Invalid API key"), { statusCode: 401 });
