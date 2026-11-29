@@ -367,7 +367,7 @@ async function authPluginImpl(app: FastifyInstance): Promise<void> {
     }
 
     const key = await prisma.apiKey.findUnique({
-      where: { key: apiKey },
+      where: { keyHash: hashToken(apiKey) },
     });
 
     if (!key?.isActive) {

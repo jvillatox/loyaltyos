@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 import { hashPassword } from "@loyaltyos/core";
 import type {
   AdminRole,
@@ -8,7 +10,7 @@ import type {
 } from "@prisma/client";
 
 import { createAdminUser } from "../../admin-create.js";
-import { generateToken } from "../../lib/personal-access-token.js";
+import { apiKeyPrefix, generateToken, hashToken } from "../../lib/personal-access-token.js";
 import { DEFAULT_ORG_ID } from "../../lib/tenancy-users.js";
 
 // Shared test fixture for PR 7: admin identity now lives on the tenancy `User` +
@@ -74,6 +76,26 @@ export async function mintPat(
     },
   });
   return token;
+}
+
+// Mints an API key (PR 9). Only the SHA-256 hash + a short non-identifying
+// prefix are persisted; returns the plaintext key for the `X-API-Key` header.
+// `prefix` mirrors the migration's `left(key, LEAST(8, length(key) / 4))`.
+export async function mintApiKey(
+  prisma: PrismaClient,
+  input: { programId: string; scope: string; key?: string; name?: string },
+): Promise<string> {
+  const key = input.key ?? randomBytes(24).toString("hex");
+  await prisma.apiKey.create({
+    data: {
+      programId: input.programId,
+      keyHash: hashToken(key),
+      prefix: apiKeyPrefix(key),
+      scope: input.scope,
+      name: input.name ?? `api-key-${Date.now().toString()}`,
+    },
+  });
+  return key;
 }
 
 // Deletes the whole identity (User cascades membership + admin sessions; the

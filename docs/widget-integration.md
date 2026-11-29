@@ -9,6 +9,12 @@ The widget never holds a long-lived credential. There are two scoped API keys, a
 - **`SERVER` key** — full program access. **Never ship this to the browser.** It stays on your backend and is used only to mint short-lived member tokens.
 - **`CLIENT` key** — read-only, public-catalog only. This is the key you embed in a page to show rewards to anonymous visitors.
 
+> **Note:** API-key management (creating, listing, revoking and rotating SERVER and
+> CLIENT keys) is not yet supported. Today only the development seed creates a key
+> (`dev-key`), and the production boot guard blocks that key from being used in
+> production. A `CLIENT` key for the widget cannot be created through a supported
+> flow until the API-key management PR lands (#97, next release).
+
 A member is authenticated with a **short-lived, read-only member token** (`lomem_…`, default 15-minute TTL). Your backend issues it with the `SERVER` key and hands it to the widget via `setAuthToken()`. The widget sends it as `Authorization: Bearer lomem_…`.
 
 ## Quick Start

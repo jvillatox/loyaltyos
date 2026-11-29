@@ -4,6 +4,7 @@ import { hashPassword } from "@loyaltyos/core";
 import { PrismaClient } from "@prisma/client";
 
 import { createAdminUser } from "../src/admin-create.js";
+import { apiKeyPrefix, hashToken } from "../src/lib/personal-access-token.js";
 import { backfillOrganizationColumns } from "../src/lib/tenancy-org.js";
 import { ensureDefaultOrganization } from "../src/lib/tenancy-users.js";
 
@@ -64,16 +65,21 @@ async function main(): Promise<void> {
   console.log(`Created program: ${program.name} (${program.id})`);
 
   // === API Key ===
-  const apiKey = await prisma.apiKey.create({
+  // Only the SHA-256 hash + a visible prefix are stored; the plaintext is printed
+  // once below. "dev-key" stays a low-entropy dev-only constant, gated in
+  // production by assertNoDefaultApiKey.
+  const devKey = "dev-key";
+  await prisma.apiKey.create({
     data: {
-      key: "dev-key",
+      keyHash: hashToken(devKey),
+      prefix: apiKeyPrefix(devKey),
       name: "Development Key",
       scope: "SERVER",
       programId: program.id,
       isActive: true,
     },
   });
-  console.log(`Created API key: ${apiKey.key}`);
+  console.log(`Created API key: ${devKey}`);
 
   // === Admin Users ===
   // Created via the inverted path (PR 7): the tenancy User + default-org
@@ -722,7 +728,7 @@ async function main(): Promise<void> {
   console.log("=".repeat(60));
   console.log(`Program ID:           ${program.id}`);
   console.log(`Program Name:         ${program.name}`);
-  console.log(`API Key (X-API-Key):  ${apiKey.key}`);
+  console.log(`API Key (X-API-Key):  ${devKey}`);
   console.log(`Admin Email:          ${admin.email}`);
   console.log(`Admin Password:       ${adminPassword}   (dev only)`);
   console.log(`Demo Member ID:       ${members[0]!.id}`);

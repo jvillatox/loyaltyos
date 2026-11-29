@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../app.js";
+import { apiKeyPrefix, hashToken } from "../lib/personal-access-token.js";
 import { createTestAdmin, deleteTestAdmin } from "./helpers/test-admin.js";
 
 // Regression tests for the admin-session guard (issue #32, PR A).
@@ -142,15 +143,16 @@ beforeAll(async () => {
   prisma = (await import("../db.js")).prisma;
 
   // CLIENT-scope API key for program A
+  clientKeyValue = `authz-client-${suffix}`;
   const clientKey = await prisma.apiKey.create({
     data: {
       programId: PROGRAM_A,
-      key: `authz-client-${suffix}`,
+      keyHash: hashToken(clientKeyValue),
+      prefix: apiKeyPrefix(clientKeyValue),
       scope: "CLIENT",
       name: "authz-deny-test",
     },
   });
-  clientKeyValue = clientKey.key;
   clientKeyId = clientKey.id;
 
   // Second program (tenant B)

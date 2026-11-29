@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../app.js";
+import { apiKeyPrefix, hashToken } from "../lib/personal-access-token.js";
 import { createInjectLoopbackFetch } from "../routes/admin/ai.js";
 import { createTestAdmin, deleteTestAdmin } from "./helpers/test-admin.js";
 
@@ -40,15 +41,16 @@ beforeAll(async () => {
 
   // A SERVER-scope internal key, mimicking LOYALTYOS_API_KEY. The guard rejects
   // it on /admin routes regardless of scope.
+  serverKeyValue = `ai-server-${suffix}`;
   const serverKey = await prisma.apiKey.create({
     data: {
       programId: programAId,
-      key: `ai-server-${suffix}`,
+      keyHash: hashToken(serverKeyValue),
+      prefix: apiKeyPrefix(serverKeyValue),
       scope: "SERVER",
       name: "ai-internal",
     },
   });
-  serverKeyValue = serverKey.key;
 
   const password = `pw-${suffix}`;
   adminEmail = `ai-admin-${suffix}@loyaltyos.dev`;

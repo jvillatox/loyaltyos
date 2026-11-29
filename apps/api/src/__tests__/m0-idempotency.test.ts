@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../app.js";
+import { apiKeyPrefix, hashToken } from "../lib/personal-access-token.js";
 
 // M0 point 4 — tenant-scoped idempotency. The same idempotency key / txRef used
 // in two different programs must produce two independent records, never return
@@ -35,8 +36,22 @@ beforeAll(async () => {
     data: { id: progB, name: `M0ID B ${suffix}`, organizationId: "org_default" },
   });
 
-  await prisma.apiKey.create({ data: { programId: progA, key: aKey, scope: "SERVER" } });
-  await prisma.apiKey.create({ data: { programId: progB, key: bKey, scope: "SERVER" } });
+  await prisma.apiKey.create({
+    data: {
+      programId: progA,
+      keyHash: hashToken(aKey),
+      prefix: apiKeyPrefix(aKey),
+      scope: "SERVER",
+    },
+  });
+  await prisma.apiKey.create({
+    data: {
+      programId: progB,
+      keyHash: hashToken(bKey),
+      prefix: apiKeyPrefix(bKey),
+      scope: "SERVER",
+    },
+  });
 
   const ma = await prisma.member.create({
     data: {

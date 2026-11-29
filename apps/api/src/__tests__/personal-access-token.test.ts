@@ -2,6 +2,7 @@ import { adminRoleRank, minAdminRole } from "@loyaltyos/permissions";
 import { describe, expect, it } from "vitest";
 
 import {
+  apiKeyPrefix,
   generateToken,
   hashToken,
   MAX_TOKEN_DAYS,
@@ -36,6 +37,24 @@ describe("personal access token generation", () => {
 
   it("caps token lifetime at 90 days", () => {
     expect(MAX_TOKEN_DAYS).toBe(90);
+  });
+});
+
+describe("apiKeyPrefix", () => {
+  it("never reveals more than a quarter of the key", () => {
+    // A 12-character key stores at most 3 characters (12 / 4).
+    expect(apiKeyPrefix("abcdefghijkl")).toHaveLength(3);
+    expect(apiKeyPrefix("abcdefghijkl")).toBe("abc");
+  });
+
+  it("caps the prefix at 8 characters even for long keys", () => {
+    expect(apiKeyPrefix("a".repeat(40))).toHaveLength(8);
+  });
+
+  it("does not store 'dev-key' in full", () => {
+    // 7 / 4 = 1, so only the first character is kept.
+    expect(apiKeyPrefix("dev-key")).toBe("d");
+    expect(apiKeyPrefix("dev-key")).not.toBe("dev-key");
   });
 });
 

@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../app.js";
 import { coalitionService } from "../lib/coalition-setup.js";
+import { apiKeyPrefix, hashToken } from "../lib/personal-access-token.js";
 import { createTestAdmin, deleteTestAdmin } from "./helpers/test-admin.js";
 
 // M0 point 3 (writes) — cross-program isolation on write paths.
@@ -55,7 +56,14 @@ beforeAll(async () => {
     data: { id: progB, name: `M0W B ${suffix}`, organizationId: "org_default" },
   });
 
-  await prisma.apiKey.create({ data: { programId: progA, key: aServerKey, scope: "SERVER" } });
+  await prisma.apiKey.create({
+    data: {
+      programId: progA,
+      keyHash: hashToken(aServerKey),
+      prefix: apiKeyPrefix(aServerKey),
+      scope: "SERVER",
+    },
+  });
 
   // Admin in program A (SUPER_ADMIN reaches every admin by-id route).
   const email = `m0w-admin-${suffix}@loyaltyos.dev`;

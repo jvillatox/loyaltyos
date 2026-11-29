@@ -5,6 +5,7 @@ import type { PrismaClient } from "@prisma/client";
 
 import { prisma } from "../db.js";
 import { adminAuthMode } from "./auth/admin-lucia.js";
+import { hashToken } from "./personal-access-token.js";
 
 export const DEFAULT_DEV_API_KEY = "dev-key";
 
@@ -39,7 +40,7 @@ export async function assertNoDefaultApiKey(
   }
 
   const existing = await db.apiKey.findFirst({
-    where: { key: DEFAULT_DEV_API_KEY, isActive: true },
+    where: { keyHash: hashToken(DEFAULT_DEV_API_KEY), isActive: true },
   });
 
   if (existing) {

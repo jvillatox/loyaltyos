@@ -28,7 +28,7 @@ import { PrismaClient } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { generateToken } from "../lib/personal-access-token.js";
+import { apiKeyPrefix, generateToken, hashToken } from "../lib/personal-access-token.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (process.env.CI === "true" && !databaseUrl) {
@@ -127,6 +127,11 @@ describe.skipIf(!databaseUrl)("v1.9.3 → current admin-auth upgrade", () => {
       `INSERT INTO "AdminSession" ("id", "userId", "expiresAt") VALUES ('${SESSION_ANALYST}', '${ADMIN_ANALYST}', NOW() + INTERVAL '8 hours')`,
       `INSERT INTO "PersonalAccessToken" ("id", "adminUserId", "name", "tokenHash", "prefix", "role", "expiresAt") VALUES ('pat_upg', '${ADMIN_SUPER}', 'upgrade-pat', '${pat.tokenHash}', '${pat.prefix}', 'SUPER_ADMIN', NOW() + INTERVAL '30 days')`,
       `INSERT INTO "PersonalAccessToken" ("id", "adminUserId", "name", "tokenHash", "prefix", "role", "expiresAt") VALUES ('pat_upg_inactive', '${ADMIN_ANALYST}', 'upgrade-pat-inactive', '${inactivePat.tokenHash}', '${inactivePat.prefix}', 'ANALYST', NOW() + INTERVAL '30 days')`,
+      // Pre-migration ApiKey rows (plaintext `key` column at v1.9.3): one SERVER and
+      // one CLIENT, both bound to PROGRAM_A. The hash migration re-hashes them in
+      // place without invalidating either.
+      `INSERT INTO "ApiKey" ("id", "programId", "key", "scope", "name", "isActive") VALUES ('api_upg_server', '${PROGRAM_A}', 'upg-server-key', 'SERVER', 'upgrade-server', true)`,
+      `INSERT INTO "ApiKey" ("id", "programId", "key", "scope", "name", "isActive") VALUES ('api_upg_client', '${PROGRAM_A}', 'upg-client-key', 'CLIENT', 'upgrade-client', true)`,
     ];
     for (const sql of statements) {
       await seed.$executeRawUnsafe(sql);
@@ -304,5 +309,36 @@ describe.skipIf(!databaseUrl)("v1.9.3 → current admin-auth upgrade", () => {
     } finally {
       await check.$disconnect();
     }
+  });
+
+  it("(g) pre-migration SERVER and CLIENT API keys are hashed and still authenticate", async () => {
+    const check = new PrismaClient({ datasources: { db: { url: scratchUrl() } } });
+    try {
+      const server = await check.apiKey.findUnique({ where: { id: "api_upg_server" } });
+      expect(server?.keyHash).toBe(hashToken("upg-server-key"));
+      expect(server?.prefix).toBe(apiKeyPrefix("upg-server-key"));
+
+      const client = await check.apiKey.findUnique({ where: { id: "api_upg_client" } });
+      expect(client?.keyHash).toBe(hashToken("upg-client-key"));
+      expect(client?.prefix).toBe(apiKeyPrefix("upg-client-key"));
+    } finally {
+      await check.$disconnect();
+    }
+
+    // The SERVER key still reaches a SERVER-scoped route (programId from the key).
+    const serverRes = await app.inject({
+      method: "GET",
+      url: "/api/v1/members",
+      headers: { "x-api-key": "upg-server-key" },
+    });
+    expect(serverRes.statusCode).toBe(200);
+
+    // The CLIENT key still reaches the public rewards catalog.
+    const clientRes = await app.inject({
+      method: "GET",
+      url: "/api/v1/rewards",
+      headers: { "x-api-key": "upg-client-key" },
+    });
+    expect(clientRes.statusCode).toBe(200);
   });
 });

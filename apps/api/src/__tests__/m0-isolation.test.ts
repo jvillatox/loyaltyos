@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../app.js";
+import { apiKeyPrefix, hashToken } from "../lib/personal-access-token.js";
 import { createTestAdmin, deleteTestAdmin } from "./helpers/test-admin.js";
 
 // M0 point 3 — cross-program isolation. With program A credentials, an id (or
@@ -48,7 +49,14 @@ beforeAll(async () => {
     data: { id: progB, name: `M0I B ${suffix}`, organizationId: "org_default" },
   });
 
-  await prisma.apiKey.create({ data: { programId: progA, key: aServerKey, scope: "SERVER" } });
+  await prisma.apiKey.create({
+    data: {
+      programId: progA,
+      keyHash: hashToken(aServerKey),
+      prefix: apiKeyPrefix(aServerKey),
+      scope: "SERVER",
+    },
+  });
 
   // Admin in program A (SUPER_ADMIN can reach every admin by-id route).
   const email = `m0i-admin-${suffix}@loyaltyos.dev`;
