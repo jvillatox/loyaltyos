@@ -2,6 +2,7 @@ import { adminRoleRank, isAdminRole } from "@loyaltyos/permissions";
 import { PrismaClient } from "@prisma/client";
 
 import { generateToken, MAX_TOKEN_DAYS } from "./lib/personal-access-token.js";
+import { resolveDefaultMembership } from "./lib/tenancy-users.js";
 
 /**
  * Manage admin personal access tokens from the command line.
@@ -20,6 +21,7 @@ interface Options {
   role?: string;
   days?: number;
   id?: string;
+  organization?: string;
 }
 
 function parseArgs(argv: string[]): Options {
@@ -45,6 +47,9 @@ function parseArgs(argv: string[]): Options {
     } else if (arg === "--days") {
       opts.days = Number(next);
       i++;
+    } else if (arg === "--organization") {
+      opts.organization = next;
+      i++;
     }
   }
   return opts;
@@ -52,7 +57,7 @@ function parseArgs(argv: string[]): Options {
 
 function usage(): never {
   console.error(
-    "Usage: admin-token <create|list|revoke> [--email <email>] [--name <name>] [--role <role>] [--days <n>] [--id <id>]",
+    "Usage: admin-token <create|list|revoke> [--email <email>] [--name <name>] [--role <role>] [--days <n>] [--id <id>] [--organization <org-id>]",
   );
   process.exit(1);
 }
@@ -78,16 +83,31 @@ async function main(): Promise<void> {
         process.exit(1);
       }
 
-      const admin = await prisma.adminUser.findUnique({
-        where: { email: opts.email.toLowerCase() },
-      });
-      if (!admin) {
-        console.error(`No admin found with email ${opts.email}.`);
+      const email = opts.email.toLowerCase();
+      const admin = await prisma.adminUser.findUnique({ where: { email } });
+      const user = await prisma.user.findUnique({ where: { email } });
+      if (!user) {
+        console.error(`No user found with email ${opts.email}.`);
         process.exit(1);
       }
-      if (adminRoleRank(opts.role) > adminRoleRank(admin.role)) {
+      const membership = opts.organization
+        ? await prisma.organizationMembership.findUnique({
+            where: {
+              userId_organizationId: { userId: user.id, organizationId: opts.organization },
+            },
+          })
+        : await resolveDefaultMembership(prisma, { id: user.id, email });
+      if (!membership) {
         console.error(
-          `Role ${opts.role} exceeds the owner's role ${admin.role}. Token may not out-rank its owner.`,
+          opts.organization
+            ? `No membership found for ${opts.email} in organization ${opts.organization}.`
+            : `No membership found for ${opts.email}.`,
+        );
+        process.exit(1);
+      }
+      if (adminRoleRank(opts.role) > adminRoleRank(membership.role)) {
+        console.error(
+          `Role ${opts.role} exceeds the owner's role ${membership.role}. Token may not out-rank its owner.`,
         );
         process.exit(1);
       }
@@ -95,7 +115,8 @@ async function main(): Promise<void> {
       const { token, tokenHash, prefix } = generateToken();
       const created = await prisma.personalAccessToken.create({
         data: {
-          adminUserId: admin.id,
+          membershipId: membership.id,
+          adminUserId: admin?.id ?? null,
           name: opts.name,
           tokenHash,
           prefix,
@@ -104,7 +125,7 @@ async function main(): Promise<void> {
         },
       });
 
-      console.log(`Created token "${created.name}" (${created.role}) for ${admin.email}`);
+      console.log(`Created token "${created.name}" (${created.role}) for ${email}`);
       console.log(`Expires: ${created.expiresAt.toISOString()}`);
       console.log(`Token (copy now — it will not be shown again):`);
       console.log(token);
@@ -114,7 +135,7 @@ async function main(): Promise<void> {
     if (command === "list") {
       const tokens = opts.email
         ? await prisma.personalAccessToken.findMany({
-            where: { adminUser: { email: opts.email.toLowerCase() } },
+            where: { membership: { user: { email: opts.email.toLowerCase() } } },
             orderBy: { createdAt: "desc" },
           })
         : await prisma.personalAccessToken.findMany({ orderBy: { createdAt: "desc" } });

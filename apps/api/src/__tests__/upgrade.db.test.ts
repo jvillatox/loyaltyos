@@ -6,14 +6,17 @@
 // The test builds a scratch database at the v1.9.3 schema (every migration
 // before `add_tenancy_identity_models`), seeds two programs, three admins
 // (SUPER_ADMIN / OPERATOR / ANALYST, the ANALYST inactive), one active session
-// per admin and one personal access token, then applies the remaining migrations
-// and boots the real API in-process against the scratch database. It verifies:
+// per admin and two personal access tokens (one owned by the inactive ANALYST),
+// then applies the remaining migrations and boots the real API in-process
+// against the scratch database. It verifies:
 //   (a) each pre-migration session cookie still works on /admin/me with the same
 //       role/program (the inactive admin's session is rejected);
 //   (b) active admins log in with their usual password, the inactive one cannot;
 //   (c) the pre-migration PAT still works;
 //   (d) an OPERATOR scoped to program A cannot touch program B (403);
-//   (e) the same holds under TENANCY_ADMIN_AUTH=legacy, and org endpoints 404.
+//   (e) the same holds under TENANCY_ADMIN_AUTH=legacy, and org endpoints 404;
+//   (f) both pre-migration PATs are rebound to their owner's membership, and the
+//       inactive admin's PAT is rejected with 401.
 import { execSync } from "node:child_process";
 import { cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -77,6 +80,7 @@ function cookieFor(sessionId: string): string {
 describe.skipIf(!databaseUrl)("v1.9.3 → current admin-auth upgrade", () => {
   let app: FastifyInstance;
   let patToken: string;
+  let inactivePatToken: string;
   let tmp: string;
 
   beforeAll(async () => {
@@ -103,10 +107,13 @@ describe.skipIf(!databaseUrl)("v1.9.3 → current admin-auth upgrade", () => {
     });
 
     // 2. Seed v1.9.3-style data: two programs, three admins (one inactive), one
-    // active session per admin, and one PAT owned by the SUPER_ADMIN.
+    // active session per admin, and two PATs (one owned by the SUPER_ADMIN, one
+    // by the inactive ANALYST).
     const passwordHash = await hashPassword(PASSWORD);
     const pat = generateToken();
     patToken = pat.token;
+    const inactivePat = generateToken();
+    inactivePatToken = inactivePat.token;
 
     const seed = new PrismaClient({ datasources: { db: { url: scratchUrl() } } });
     const statements = [
@@ -119,6 +126,7 @@ describe.skipIf(!databaseUrl)("v1.9.3 → current admin-auth upgrade", () => {
       `INSERT INTO "AdminSession" ("id", "userId", "expiresAt") VALUES ('${SESSION_OPERATOR}', '${ADMIN_OPERATOR}', NOW() + INTERVAL '8 hours')`,
       `INSERT INTO "AdminSession" ("id", "userId", "expiresAt") VALUES ('${SESSION_ANALYST}', '${ADMIN_ANALYST}', NOW() + INTERVAL '8 hours')`,
       `INSERT INTO "PersonalAccessToken" ("id", "adminUserId", "name", "tokenHash", "prefix", "role", "expiresAt") VALUES ('pat_upg', '${ADMIN_SUPER}', 'upgrade-pat', '${pat.tokenHash}', '${pat.prefix}', 'SUPER_ADMIN', NOW() + INTERVAL '30 days')`,
+      `INSERT INTO "PersonalAccessToken" ("id", "adminUserId", "name", "tokenHash", "prefix", "role", "expiresAt") VALUES ('pat_upg_inactive', '${ADMIN_ANALYST}', 'upgrade-pat-inactive', '${inactivePat.tokenHash}', '${inactivePat.prefix}', 'ANALYST', NOW() + INTERVAL '30 days')`,
     ];
     for (const sql of statements) {
       await seed.$executeRawUnsafe(sql);
@@ -264,6 +272,37 @@ describe.skipIf(!databaseUrl)("v1.9.3 → current admin-auth upgrade", () => {
       expect(orgRes.statusCode).toBe(404);
     } finally {
       process.env.TENANCY_ADMIN_AUTH = "user";
+    }
+  });
+
+  it("(f) both PATs rebound to their owner's membership; the inactive admin's is 401", async () => {
+    const check = new PrismaClient({ datasources: { db: { url: scratchUrl() } } });
+    try {
+      const pat = await check.personalAccessToken.findUnique({
+        where: { id: "pat_upg" },
+        include: { membership: { include: { user: true } } },
+      });
+      expect(pat?.membership).not.toBeNull();
+      expect(pat?.membership?.user?.email).toBe(EMAIL_SUPER);
+      expect(pat?.membership?.organizationId).toBe("org_default");
+
+      const inactivePat = await check.personalAccessToken.findUnique({
+        where: { id: "pat_upg_inactive" },
+        include: { membership: { include: { user: true } } },
+      });
+      // The inactive admin's PAT is still rebound to its membership (not orphaned
+      // and dropped) — but its User/membership are DISABLED, so it cannot
+      // authenticate.
+      expect(inactivePat?.membership).not.toBeNull();
+
+      const res = await app.inject({
+        method: "GET",
+        url: "/api/v1/admin/me",
+        headers: { authorization: `Bearer ${inactivePatToken}` },
+      });
+      expect(res.statusCode).toBe(401);
+    } finally {
+      await check.$disconnect();
     }
   });
 });

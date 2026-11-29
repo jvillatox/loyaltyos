@@ -1,13 +1,11 @@
 import { hashPassword } from "@loyaltyos/core";
-import type { AdminRole } from "@loyaltyos/permissions";
 import type { PrismaClient } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { buildApp } from "../app.js";
-import { generateToken } from "../lib/personal-access-token.js";
 import { DEFAULT_ORG_ID } from "../lib/tenancy-users.js";
-import { createTestAdmin, deleteTestAdmin } from "./helpers/test-admin.js";
+import { createTestAdmin, deleteTestAdmin, mintPat } from "./helpers/test-admin.js";
 
 // PR 7 — auth now reads the tenancy identity root (docs/design/tenancy.md §7).
 // These tests prove `POST /admin/login` authenticates against `User.passwordHash`
@@ -46,21 +44,6 @@ async function loginAs(email: string, password: string): Promise<string> {
   expect(login.statusCode).toBe(200);
   const c = login.cookies.find((x) => x.name === "loyaltyos_admin_session");
   return `${c?.name}=${c?.value}`;
-}
-
-async function mintPat(adminUserId: string, role: AdminRole): Promise<string> {
-  const { token, tokenHash, prefix } = generateToken();
-  await prisma.personalAccessToken.create({
-    data: {
-      adminUserId,
-      name: `taa-pat-${suffix}`,
-      tokenHash,
-      prefix,
-      role,
-      expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-    },
-  });
-  return token;
 }
 
 beforeAll(async () => {
@@ -485,7 +468,7 @@ describe("/admin/me", () => {
 describe("a PAT cannot switch org/program", () => {
   it("POST /admin/organizations/active is 403 for a PAT", async () => {
     const email = `taa-pat-switch-${suffix}@loyaltyos.dev`;
-    const { admin } = await createTestAdmin(prisma, {
+    const { admin, membership } = await createTestAdmin(prisma, {
       email,
       password: "pw-pat-switch",
       role: "OPERATOR",
@@ -493,7 +476,11 @@ describe("a PAT cannot switch org/program", () => {
     });
 
     try {
-      const token = await mintPat(admin.id, "OPERATOR");
+      const token = await mintPat(prisma, {
+        membershipId: membership.id,
+        adminUserId: admin.id,
+        role: "OPERATOR",
+      });
       const res = await app.inject({
         method: "POST",
         url: "/api/v1/admin/organizations/active",
