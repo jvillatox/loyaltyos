@@ -100,7 +100,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
      the plaintext `key` column. Existing SERVER and CLIENT keys keep working
      unchanged. **Rolling back to a version before this PR requires restoring the
      `ApiKey.key` column from a backup.** Creating CLIENT keys is not yet supported
-     and arrives in the next PR (#97, API-key management).
+     and arrives in the next PR (#97, API-key management). API keys created by hand
+     with short or predictable values must be replaced with system-generated keys
+     once API-key management lands (#97).
 
 ## [1.9.3] - 2026-11-26
 
