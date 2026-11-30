@@ -30,7 +30,8 @@ interface PaginatedResult<T> {
 export class NotificationsService {
   private repo: ReturnType<typeof createRepository>;
   private providers: Map<NotificationChannel, NotificationProvider>;
-  private enqueueFn: ((notificationId: string) => Promise<void>) | null = null;
+  private enqueueFn: ((notificationId: string, organizationId?: string) => Promise<void>) | null =
+    null;
 
   constructor(prisma: PrismaClient) {
     this.repo = createRepository(prisma);
@@ -46,7 +47,7 @@ export class NotificationsService {
   }
 
   /** Set a function that enqueues notifications for async delivery. When set, `send()` enqueues instead of sending directly. */
-  setEnqueue(fn: (notificationId: string) => Promise<void>): void {
+  setEnqueue(fn: (notificationId: string, organizationId?: string) => Promise<void>): void {
     this.enqueueFn = fn;
   }
 
@@ -181,9 +182,10 @@ export class NotificationsService {
       });
     }
 
-    // If an async queue is configured, enqueue and return immediately
+    // If an async queue is configured, enqueue and return immediately. The owning
+    // organization rides the payload so the worker can fix its tenant context.
     if (this.enqueueFn) {
-      await this.enqueueFn(id);
+      await this.enqueueFn(id, notification.organizationId ?? undefined);
       return notification;
     }
 

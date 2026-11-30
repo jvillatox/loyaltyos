@@ -3,6 +3,8 @@ import type { PrismaClient } from "@prisma/client";
 export const APP_ROLE = "loyaltyos_app";
 export const LIST_ORGS_FUNCTION = "app_list_organization_ids";
 export const ORG_FOR_PROGRAM_FUNCTION = "app_org_for_program";
+export const ORG_FOR_NOTIFICATION_FUNCTION = "app_org_for_notification";
+export const ORG_FOR_GIFTCARD_BATCH_FUNCTION = "app_org_for_giftcard_batch";
 
 export type ProvisionDb = Pick<PrismaClient, "$queryRawUnsafe" | "$executeRawUnsafe">;
 
@@ -104,12 +106,22 @@ export async function provisionRoles(db: ProvisionDb, appPassword: string): Prom
     secrets,
   );
 
-  // Lists organization ids for worker sweeps. SECURITY DEFINER runs as its owner
-  // (which owns the tables) and returns only ids, so no runtime role needs
-  // BYPASSRLS. plpgsql keeps the body from being validated against "Organization"
-  // until the table exists (created by a later PR).
-  await execRaw(
-    db,
+  await installOrgResolvers(db, APP_ROLE);
+}
+
+// Installs the SECURITY DEFINER org resolvers (list orgs + map a tenant row back
+// to its organization) and grants EXECUTE to `appRole`. Each function runs as its
+// owner (which owns the tables) and returns only ids, so the least-privileged
+// app role can enumerate/route orgs without BYPASSRLS. `appRole` is parameterized
+// so tests can install against a scratch role; production uses `loyaltyos_app`.
+export async function installOrgResolvers(
+  db: ProvisionDb,
+  appRole: string = APP_ROLE,
+): Promise<void> {
+  // Lists organization ids for worker sweeps. plpgsql keeps the body from being
+  // validated against "Organization" until the table exists (created by a later
+  // PR).
+  await db.$executeRawUnsafe(
     `CREATE OR REPLACE FUNCTION public.${LIST_ORGS_FUNCTION}()
 RETURNS SETOF text
 LANGUAGE plpgsql STABLE SECURITY DEFINER
@@ -119,20 +131,14 @@ BEGIN
   RETURN QUERY SELECT id FROM public."Organization" ORDER BY id;
 END
 $fn$;`,
-    secrets,
   );
-  await execRaw(
-    db,
-    `GRANT EXECUTE ON FUNCTION public.${LIST_ORGS_FUNCTION}() TO ${APP_ROLE};`,
-    secrets,
+  await db.$executeRawUnsafe(
+    `GRANT EXECUTE ON FUNCTION public.${LIST_ORGS_FUNCTION}() TO ${appRole};`,
   );
 
-  // Resolves the owning organization for a program id. SECURITY DEFINER runs as
-  // its owner (which owns the tables), so the app role can map program → org
-  // without SELECT on "Program" or any BYPASSRLS runtime role. sql keeps the body
-  // from being validated against "Program" until the table exists (a later PR).
-  await execRaw(
-    db,
+  // Resolves the owning organization for a program id (sql keeps the body from
+  // being validated against "Program" until the table exists).
+  await db.$executeRawUnsafe(
     `CREATE OR REPLACE FUNCTION public.${ORG_FOR_PROGRAM_FUNCTION}(p_program_id text)
 RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER
@@ -140,11 +146,36 @@ SET search_path = public, pg_temp
 AS $fn$
   SELECT "organizationId" FROM public."Program" WHERE "id" = p_program_id
 $fn$;`,
-    secrets,
   );
-  await execRaw(
-    db,
-    `GRANT EXECUTE ON FUNCTION public.${ORG_FOR_PROGRAM_FUNCTION}(text) TO ${APP_ROLE};`,
-    secrets,
+  await db.$executeRawUnsafe(
+    `GRANT EXECUTE ON FUNCTION public.${ORG_FOR_PROGRAM_FUNCTION}(text) TO ${appRole};`,
+  );
+
+  // Resolves the owning organization for a notification id (legacy job drain).
+  await db.$executeRawUnsafe(
+    `CREATE OR REPLACE FUNCTION public.${ORG_FOR_NOTIFICATION_FUNCTION}(p_notification_id text)
+RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $fn$
+  SELECT "organizationId" FROM public."Notification" WHERE "id" = p_notification_id
+$fn$;`,
+  );
+  await db.$executeRawUnsafe(
+    `GRANT EXECUTE ON FUNCTION public.${ORG_FOR_NOTIFICATION_FUNCTION}(text) TO ${appRole};`,
+  );
+
+  // Resolves the owning organization for a gift-card batch id (legacy job drain).
+  await db.$executeRawUnsafe(
+    `CREATE OR REPLACE FUNCTION public.${ORG_FOR_GIFTCARD_BATCH_FUNCTION}(p_batch_id text)
+RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $fn$
+  SELECT "organizationId" FROM public."GiftCardBatch" WHERE "id" = p_batch_id
+$fn$;`,
+  );
+  await db.$executeRawUnsafe(
+    `GRANT EXECUTE ON FUNCTION public.${ORG_FOR_GIFTCARD_BATCH_FUNCTION}(text) TO ${appRole};`,
   );
 }

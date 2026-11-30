@@ -46,23 +46,40 @@ export const TENANT_TABLES: readonly string[] = [
 
 export const RLS_POLICY_NAME = "tenancy_org_isolation";
 
-// Gate for `TENANCY_RLS=enforce`: the worker sweeps (expiry, reminders,
-// settlement, reconciliation, token cleanup) must be org-scoped first, because
-// they query tenant tables with no context. Under RLS they would silently read
-// zero rows / fail WITH CHECK. PR 11 flips this to `true` once the sweeps list
-// orgs via `app_list_organization_ids()` and process per-org under the app role.
-export const WORKER_SWEEPS_ORG_SCOPED = false;
+// Gates for `TENANCY_RLS=enforce`. Both must be satisfied before provisioning
+// installs the RLS policies:
+//   * WORKER_SWEEPS_ORG_SCOPED — the background sweeps/jobs (expiry, reminders,
+//     settlement, token cleanup, gift cards) list orgs via
+//     `app_list_organization_ids()` and process per-org under the app role.
+//     PR 11 flips this to `true`; before that, a contextless sweep would
+//     silently read zero rows / fail WITH CHECK under RLS.
+//   * ENFORCE_BENCHMARK_PASSED — PR 13 flips this to `true` only once the
+//     enforce-mode benchmark meets its p95 targets. Kept separate so this PR can
+//     land the functional prerequisite without dropping the latency barrier.
+export const WORKER_SWEEPS_ORG_SCOPED = true;
+export const ENFORCE_BENCHMARK_PASSED = false;
 
-// Refuses to provision `enforce` until the sweeps are org-scoped. Kept as a pure
-// decision (like `evaluateDbRoleGuard`) so it is unit-testable; the flag is the
-// one PR 11 changes.
-export function assertEnforceReady(sweepsOrgScoped: boolean): void {
-  if (sweepsOrgScoped) return;
+// Refuses to provision `enforce` until every gate is satisfied. Kept as a pure
+// decision (like `evaluateDbRoleGuard`) so it is unit-testable, and the error
+// names exactly which condition is missing.
+export function assertEnforceReady(opts: {
+  sweepsOrgScoped: boolean;
+  benchmarkPassed: boolean;
+}): void {
+  const missing: string[] = [];
+  if (!opts.sweepsOrgScoped) {
+    missing.push("WORKER_SWEEPS_ORG_SCOPED=true (PR 11)");
+  }
+  if (!opts.benchmarkPassed) {
+    missing.push("ENFORCE_BENCHMARK_PASSED=true (PR 13 benchmark)");
+  }
+  if (missing.length === 0) return;
   throw new Error(
-    "Refusing to provision TENANCY_RLS=enforce: worker sweeps are not yet " +
-      "org-scoped (PR 11). Enabling RLS now would silently break them. Flip " +
-      "WORKER_SWEEPS_ORG_SCOPED in provision-rls-policies.ts once PR 11 lands, " +
-      "or use TENANCY_RLS=audit.",
+    "Refusing to provision TENANCY_RLS=enforce. Missing: " +
+      missing.join(" and ") +
+      ". Enabling RLS now would silently break org-scoped background work or " +
+      "regress request latency. Flip the flags in provision-rls-policies.ts, or " +
+      "use TENANCY_RLS=audit.",
   );
 }
 

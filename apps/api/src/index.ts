@@ -20,6 +20,7 @@ import { scheduleMemberTokenCleanup } from "./lib/member-session-token-setup.js"
 import { schedulePointAdjustmentExpiry } from "./lib/point-adjustment-setup.js";
 import { schedulePointsExpiry, schedulePointsSettlement } from "./lib/points-job-setup.js";
 import { createQueue } from "./lib/queue.js";
+import { forEachOrganization } from "./lib/tenancy-sweeps.js";
 import {
   startGiftCardExpireWorker,
   startGiftCardGenerateWorker,
@@ -110,19 +111,24 @@ try {
     }, 15_000);
     void collectQueueMetrics();
 
-    // Active members hourly gauge
+    // Active members hourly gauge — per-organization (org-scoped)
     setInterval(
       () => {
         void (async () => {
           try {
-            const programs = await prisma.program.findMany({ select: { id: true } });
-            const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-            for (const { id } of programs) {
-              const count = await prisma.member.count({
-                where: { programId: id, lastActiveAt: { gt: oneHourAgo } },
+            await forEachOrganization(async (organizationId) => {
+              const programs = await prisma.program.findMany({
+                where: { organizationId },
+                select: { id: true },
               });
-              getBusinessMetrics().activeMembersTotal.set({ program_id: id }, count);
-            }
+              const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+              for (const { id } of programs) {
+                const count = await prisma.member.count({
+                  where: { programId: id, lastActiveAt: { gt: oneHourAgo } },
+                });
+                getBusinessMetrics().activeMembersTotal.set({ program_id: id }, count);
+              }
+            });
           } catch (err) {
             app.log.error({ err }, "active members scheduler failed");
           }
