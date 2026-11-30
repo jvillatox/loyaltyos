@@ -92,7 +92,12 @@ export class GiftCardService {
     });
 
     if (this.enqueueGenerate) {
-      await this.enqueueGenerate("generate", { batchId: batch.id });
+      // The owning organization rides the payload so the worker can fix its
+      // tenant context before generating codes.
+      await this.enqueueGenerate("generate", {
+        batchId: batch.id,
+        organizationId: batch.organizationId,
+      });
     }
 
     return batch;
@@ -554,7 +559,7 @@ export class GiftCardService {
 
   // ── Expiration processing ─────────────────
 
-  async processExpiredCards(): Promise<number> {
+  async processExpiredCards(organizationId?: string): Promise<number> {
     const now = new Date();
     let count = 0;
     let cursor: string | undefined;
@@ -562,7 +567,7 @@ export class GiftCardService {
     // Pagination loop (J.6)
     // eslint-disable-next-line no-constant-condition, @typescript-eslint/no-unnecessary-condition
     while (true) {
-      const cards = await this.repo.findActiveExpired(now, 1000, cursor);
+      const cards = await this.repo.findActiveExpired(now, 1000, cursor, undefined, organizationId);
 
       for (const card of cards) {
         if (!card.batch) continue;

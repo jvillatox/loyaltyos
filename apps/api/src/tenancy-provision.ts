@@ -9,6 +9,7 @@ import {
 } from "./lib/provision-db-roles.js";
 import {
   assertEnforceReady,
+  ENFORCE_BENCHMARK_PASSED,
   provisionRlsPolicies,
   WORKER_SWEEPS_ORG_SCOPED,
 } from "./lib/provision-rls-policies.js";
@@ -52,7 +53,10 @@ async function main(): Promise<void> {
     // (and audit mode) stays behaviorally identical to an un-extended client.
     const mode = resolveTenantRlsMode();
     if (mode === "enforce") {
-      assertEnforceReady(WORKER_SWEEPS_ORG_SCOPED);
+      assertEnforceReady({
+        sweepsOrgScoped: WORKER_SWEEPS_ORG_SCOPED,
+        benchmarkPassed: ENFORCE_BENCHMARK_PASSED,
+      });
     }
     await provisionRlsPolicies(db, mode);
     console.log(

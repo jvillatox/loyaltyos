@@ -201,11 +201,18 @@ export function createRepository(prisma: PrismaClient) {
       });
     },
 
-    async findActiveExpired(now: Date, take = 1000, cursor?: string, tx?: Tx) {
+    async findActiveExpired(
+      now: Date,
+      take = 1000,
+      cursor?: string,
+      tx?: Tx,
+      organizationId?: string,
+    ) {
       return db(tx).giftCard.findMany({
         where: {
           status: { in: ["active", "partially_redeemed"] },
           expirationDate: { lt: now },
+          ...(organizationId ? { organizationId } : {}),
         },
         take,
         ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),

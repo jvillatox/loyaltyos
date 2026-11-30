@@ -31,8 +31,8 @@ if (pushProvider) {
 // Wire BullMQ enqueue
 const notificationsQueue = createQueue("notifications");
 
-notificationsService.setEnqueue(async (notificationId: string) => {
-  await notificationsQueue.add("send", { notificationId });
+notificationsService.setEnqueue(async (notificationId: string, organizationId?: string) => {
+  await notificationsQueue.add("send", { notificationId, organizationId });
 });
 
 export { notificationsQueue };

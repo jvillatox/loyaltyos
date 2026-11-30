@@ -131,12 +131,30 @@ describe("provisionRlsPolicies", () => {
 });
 
 describe("assertEnforceReady", () => {
-  it("throws a clear message while worker sweeps are not org-scoped", () => {
-    expect(() => assertEnforceReady(false)).toThrow(/PR 11/);
-    expect(() => assertEnforceReady(false)).toThrow(/TENANCY_RLS=enforce/);
+  function failureMessage(opts: { sweepsOrgScoped: boolean; benchmarkPassed: boolean }): string {
+    try {
+      assertEnforceReady(opts);
+      return "";
+    } catch (error) {
+      return (error as Error).message;
+    }
+  }
+
+  it("throws naming both missing conditions when neither is satisfied", () => {
+    const message = failureMessage({ sweepsOrgScoped: false, benchmarkPassed: false });
+    expect(message).toMatch(/WORKER_SWEEPS_ORG_SCOPED=true \(PR 11\)/);
+    expect(message).toMatch(/ENFORCE_BENCHMARK_PASSED=true \(PR 13 benchmark\)/);
   });
 
-  it("passes once worker sweeps are org-scoped", () => {
-    expect(() => assertEnforceReady(true)).not.toThrow();
+  it("names only the missing benchmark once sweeps are org-scoped", () => {
+    const message = failureMessage({ sweepsOrgScoped: true, benchmarkPassed: false });
+    expect(message).toMatch(/ENFORCE_BENCHMARK_PASSED=true \(PR 13 benchmark\)/);
+    expect(message).not.toMatch(/WORKER_SWEEPS_ORG_SCOPED/);
+  });
+
+  it("passes only when both conditions are satisfied", () => {
+    expect(() =>
+      assertEnforceReady({ sweepsOrgScoped: true, benchmarkPassed: true }),
+    ).not.toThrow();
   });
 });

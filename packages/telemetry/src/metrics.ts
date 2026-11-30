@@ -95,6 +95,7 @@ export interface BusinessMetrics {
   giftCardsOutstandingBalance: Gauge;
   // Tenancy
   tenantMissingContextTotal: Counter;
+  sweepOrgFailureTotal: Counter;
 }
 
 export function createBusinessMetrics(registry: Registry): BusinessMetrics {
@@ -225,6 +226,13 @@ export function createBusinessMetrics(registry: Registry): BusinessMetrics {
     registers: [registry],
   });
 
+  const sweepOrgFailureTotal = new Counter({
+    name: "loyaltyos_sweep_org_failure_total",
+    help: "Number of background sweeps that failed for a given organization (one org's failure is isolated from the others)",
+    labelNames: ["organization_id"] as unknown as string[],
+    registers: [registry],
+  });
+
   return {
     pointsEarnedTotal,
     pointsRedeemedTotal,
@@ -244,6 +252,7 @@ export function createBusinessMetrics(registry: Registry): BusinessMetrics {
     giftCardsRedeemedAmount,
     giftCardsOutstandingBalance,
     tenantMissingContextTotal,
+    sweepOrgFailureTotal,
   };
 }
 

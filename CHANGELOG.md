@@ -46,7 +46,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key is rejected (409) without minting a secret. The admin panel flags legacy keys
   (those not starting with `loak*`) for rotation.
 
+- **Organization-scoped background sweeps (PR 11).** Two new SECURITY DEFINER
+  resolvers — `app_org_for_notification(text)` and
+  `app_org_for_giftcard_batch(text)` — map a tenant row back to its owning
+  organization, so jobs enqueued before this change (whose payload carried no
+  `organizationId`) still drain without loss during a rolling update. A
+  `sweepOrgFailureTotal` counter (label `organization_id`) records per-organization
+  sweep failures.
+
 ### Changed
+
+- **Background sweeps and jobs are now organization-scoped.** The points expiry and
+  settlement sweeps, expiry reminders, gift-card expiration and outstanding-balance
+  refresh, pending point-adjustment expiry, the active-members gauge, and the
+  notification/gift-card workers enumerate organizations via
+  `app_list_organization_ids()` and process each inside its own tenant context,
+  isolating one organization's failure from the rest. Notification and gift-card
+  jobs now carry `organizationId` in their payload. The `coalition:reencrypt`
+  script runs as the owner role and refuses to run when it cannot read every
+  organization's `CoalitionConfig`. The `TENANCY_RLS=enforce` gate is split into
+  `WORKER_SWEEPS_ORG_SCOPED` (satisfied by this PR) and `ENFORCE_BENCHMARK_PASSED`
+  (flipped by the PR 13 benchmark), and the boot error names exactly which
+  condition is missing.
 
 - **Admin auth now reads the tenancy identity root.** `POST /admin/login`
   authenticates against `User.passwordHash` (not the `AdminUser` mirror); the role

@@ -130,9 +130,16 @@ export function ledgerIdempotencyKey(requestId: string): string {
 }
 
 /** Marks overdue PENDING requests EXPIRED (worker job). Returns the count. */
-export async function expirePendingAdjustments(now = new Date()): Promise<number> {
+export async function expirePendingAdjustments(
+  now = new Date(),
+  organizationId?: string,
+): Promise<number> {
   const due = await prisma.pointAdjustmentRequest.findMany({
-    where: { status: "PENDING", expiresAt: { lt: now } },
+    where: {
+      status: "PENDING",
+      expiresAt: { lt: now },
+      ...(organizationId ? { organizationId } : {}),
+    },
     select: {
       id: true,
       programId: true,
