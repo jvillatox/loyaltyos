@@ -78,6 +78,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   supported way to create SERVER/CLIENT keys for production — only the seed creates
   one — which lands in the next PR (#97).
 
+- **Fastify 4 → 5 and @fastify/helmet 11 → 13 (helmet 7 → 8).** The API and the
+  telemetry package are upgraded to Fastify 5, `@fastify/cors` 11,
+  `@fastify/helmet` 13, `@fastify/rate-limit` 11, `@fastify/swagger` 9, and
+  `@fastify/swagger-ui` 6. Security headers, session cookies, CORS, rate limiting,
+  and error responses were verified byte-identical before/after (reference tests
+  pinned to Fastify 4 in the preceding commit). helmet 8 reorders the CSP
+  directives; the set and values are identical (verified by test).
+
 ### Upgrade notes
 
 1. **The v1.9.3 → this-release upgrade is automatic.** The
