@@ -28,13 +28,13 @@ import { buildApp } from "../app.js";
 
 let app: FastifyInstance;
 
-function preflight(origin: string) {
+function preflight(origin: string, requestMethod = "GET") {
   return app.inject({
     method: "OPTIONS",
     url: "/healthz",
     headers: {
       origin,
-      "access-control-request-method": "GET",
+      "access-control-request-method": requestMethod,
     },
   });
 }
@@ -86,4 +86,28 @@ describe("CORS allowlist", () => {
     const res = await preflight("https://shop.example.com");
     expect(res.headers["access-control-allow-origin"]).toBeUndefined();
   });
+
+  it("reflects the explicit method list on preflight", async () => {
+    vi.stubEnv("CORS_ORIGINS", "https://shop.example.com");
+    app = await buildApp({ logger: false });
+
+    const res = await preflight("https://shop.example.com", "DELETE");
+    expect(res.headers["access-control-allow-methods"]).toBe(
+      "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    );
+  });
+
+  it.each(["DELETE", "PATCH", "PUT"])(
+    "allows %s preflight from a listed origin",
+    async (method) => {
+      vi.stubEnv("CORS_ORIGINS", "https://shop.example.com");
+      app = await buildApp({ logger: false });
+
+      const res = await preflight("https://shop.example.com", method);
+      expect(res.headers["access-control-allow-origin"]).toBe("https://shop.example.com");
+      expect(res.headers["access-control-allow-methods"]).toBe(
+        "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+      );
+    },
+  );
 });
