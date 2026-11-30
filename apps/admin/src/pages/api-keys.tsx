@@ -32,6 +32,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { usePermission } from "@/lib/access";
 import { fetchApi } from "@/lib/api-client";
 
@@ -74,6 +75,20 @@ function stateVariant(state: KeyState): "secondary" | "destructive" | "outline" 
 /** Keys minted before the `loak_` prefix exist were stored insecurely (seed `dev-key`). */
 function isLegacyKey(key: ApiKey): boolean {
   return !key.prefix.startsWith("loak_");
+}
+
+function scopeTypeLabelKey(scope: KeyScope): string {
+  return scope === "SERVER" ? "apiKeys.scopeTypeServer" : "apiKeys.scopeTypeWidget";
+}
+
+function scopeTooltipKey(scope: KeyScope): string {
+  return scope === "SERVER" ? "apiKeys.scopeServer" : "apiKeys.scopeClient";
+}
+
+function stateLabelKey(state: KeyState): string {
+  if (state === "active") return "apiKeys.statusActive";
+  if (state === "revoked") return "apiKeys.statusRevoked";
+  return "apiKeys.statusExpired";
 }
 
 export function ApiKeysPage(): JSX.Element {
@@ -204,7 +219,7 @@ export function ApiKeysPage(): JSX.Element {
               href={WIDGET_GUIDE_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-sm text-primary underline-offset-4 hover:underline"
+              className="text-sm text-primary underline underline-offset-4"
             >
               {t("apiKeys.widgetGuideLink")}
             </a>
@@ -244,104 +259,113 @@ export function ApiKeysPage(): JSX.Element {
           ) : isError ? (
             <p className="text-destructive">{t("apiKeys.loadFailed")}</p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t("common.name")}</TableHead>
-                  <TableHead>{t("apiKeys.key")}</TableHead>
-                  <TableHead>{t("apiKeys.scope")}</TableHead>
-                  <TableHead>{t("apiKeys.status")}</TableHead>
-                  <TableHead>{t("apiKeys.expires")}</TableHead>
-                  {canWrite && <TableHead className="w-24" />}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {keys?.map((key) => {
-                  const state = keyState(key);
-                  const previousExpiresAt = key.previousKeyExpiresAt
-                    ? new Date(key.previousKeyExpiresAt)
-                    : null;
-                  const legacy = isLegacyKey(key);
-                  return (
-                    <TableRow key={key.id}>
-                      <TableCell>
-                        <span className="font-medium">{key.name}</span>
-                        {previousExpiresAt && previousExpiresAt > new Date() ? (
-                          <span className="ml-2 text-xs text-muted-foreground">
-                            {t("apiKeys.previousValidUntil", {
-                              date: previousExpiresAt.toLocaleString(),
-                            })}
-                          </span>
-                        ) : null}
-                      </TableCell>
-                      <TableCell>
-                        <span className="font-mono text-sm">{key.prefix}…</span>
-                        {legacy && (
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            {t("apiKeys.legacyKeyHint")}
-                          </p>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        {legacy ? (
-                          <Badge variant="outline" className="border-amber-500 text-amber-600">
-                            {t("apiKeys.legacyKey")}
-                          </Badge>
-                        ) : (
-                          <Badge variant="outline">{key.scope}</Badge>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={stateVariant(state)}>{state}</Badge>
-                      </TableCell>
-                      <TableCell>
-                        {key.expiresAt ? new Date(key.expiresAt).toLocaleDateString() : "—"}
-                      </TableCell>
-                      {canWrite && (
+            <TooltipProvider>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t("common.name")}</TableHead>
+                    <TableHead>{t("apiKeys.key")}</TableHead>
+                    <TableHead>{t("apiKeys.scope")}</TableHead>
+                    <TableHead>{t("apiKeys.status")}</TableHead>
+                    <TableHead>{t("apiKeys.expires")}</TableHead>
+                    {canWrite && <TableHead className="w-24" />}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {keys?.map((key) => {
+                    const state = keyState(key);
+                    const previousExpiresAt = key.previousKeyExpiresAt
+                      ? new Date(key.previousKeyExpiresAt)
+                      : null;
+                    const legacy = isLegacyKey(key);
+                    const scope: KeyScope = key.scope === "SERVER" ? "SERVER" : "CLIENT";
+                    return (
+                      <TableRow key={key.id}>
                         <TableCell>
-                          <div className="flex items-center gap-1">
-                            {state !== "revoked" && canManage(key) && (
-                              <Button
-                                size="icon"
-                                variant="ghost"
-                                onClick={() => {
-                                  openRotate(key);
-                                }}
-                                title={t("apiKeys.rotate")}
-                              >
-                                <RefreshCw className="h-4 w-4" />
-                              </Button>
-                            )}
-                            {state !== "revoked" && canManage(key) && (
-                              <Button
-                                size="icon"
-                                variant="ghost"
-                                onClick={() => {
-                                  setRevokeKey(key);
-                                }}
-                                title={t("apiKeys.revoke")}
-                              >
-                                <Trash2 className="h-4 w-4 text-destructive" />
-                              </Button>
+                          <span className="font-medium">{key.name}</span>
+                          {previousExpiresAt && previousExpiresAt > new Date() ? (
+                            <span className="ml-2 text-xs text-muted-foreground">
+                              {t("apiKeys.previousValidUntil", {
+                                date: previousExpiresAt.toLocaleString(),
+                              })}
+                            </span>
+                          ) : null}
+                        </TableCell>
+                        <TableCell>
+                          <span className="font-mono text-sm">{key.prefix}…</span>
+                          {legacy && (
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              {t("apiKeys.legacyKeyHint")}
+                            </p>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-2">
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Badge variant="outline">{t(scopeTypeLabelKey(scope))}</Badge>
+                              </TooltipTrigger>
+                              <TooltipContent>{t(scopeTooltipKey(scope))}</TooltipContent>
+                            </Tooltip>
+                            {legacy && (
+                              <Badge variant="outline" className="border-amber-500 text-amber-600">
+                                {t("apiKeys.legacyKey")}
+                              </Badge>
                             )}
                           </div>
                         </TableCell>
-                      )}
+                        <TableCell>
+                          <Badge variant={stateVariant(state)}>{t(stateLabelKey(state))}</Badge>
+                        </TableCell>
+                        <TableCell>
+                          {key.expiresAt ? new Date(key.expiresAt).toLocaleDateString() : "—"}
+                        </TableCell>
+                        {canWrite && (
+                          <TableCell>
+                            <div className="flex items-center gap-1">
+                              {state !== "revoked" && canManage(key) && (
+                                <Button
+                                  size="icon"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    openRotate(key);
+                                  }}
+                                  title={t("apiKeys.rotate")}
+                                >
+                                  <RefreshCw className="h-4 w-4" />
+                                </Button>
+                              )}
+                              {state !== "revoked" && canManage(key) && (
+                                <Button
+                                  size="icon"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    setRevokeKey(key);
+                                  }}
+                                  title={t("apiKeys.revoke")}
+                                >
+                                  <Trash2 className="h-4 w-4 text-destructive" />
+                                </Button>
+                              )}
+                            </div>
+                          </TableCell>
+                        )}
+                      </TableRow>
+                    );
+                  })}
+                  {keys?.length === 0 && (
+                    <TableRow>
+                      <TableCell
+                        colSpan={canWrite ? 6 : 5}
+                        className="text-center text-muted-foreground"
+                      >
+                        {t("common.noResults")}
+                      </TableCell>
                     </TableRow>
-                  );
-                })}
-                {keys?.length === 0 && (
-                  <TableRow>
-                    <TableCell
-                      colSpan={canWrite ? 6 : 5}
-                      className="text-center text-muted-foreground"
-                    >
-                      {t("common.noResults")}
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
+                  )}
+                </TableBody>
+              </Table>
+            </TooltipProvider>
           )}
         </CardContent>
       </Card>
