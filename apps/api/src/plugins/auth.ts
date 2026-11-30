@@ -86,7 +86,10 @@ async function authPluginImpl(app: FastifyInstance): Promise<void> {
   app.decorateRequest("organizationId", null);
   app.decorateRequest("patId", null);
   app.decorateRequest("memberTokenReadOnly", false);
-  app.decorateRequest("actor", { type: "SYSTEM" as AuditActorType, id: "anonymous" });
+  // Fastify 5 rejects reference-type request decorators (the object would be
+  // shared across requests), so decorate a null placeholder; the preHandler
+  // below assigns a fresh actor on every request before any consumer reads it.
+  app.decorateRequest("actor", null as unknown as AuditActor);
 
   app.addHook("preHandler", async (request, reply) => {
     // Replace shared default actor with a fresh per-request instance

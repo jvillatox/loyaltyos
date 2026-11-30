@@ -19,7 +19,9 @@ export async function fetchApi<T>(path: string, options: RequestInit = {}): Prom
     ...options,
     credentials: "include",
     headers: {
-      "Content-Type": "application/json",
+      // Only declare a JSON content type when a body is present: Fastify 5
+      // rejects a bodyless request (e.g. DELETE) that claims `application/json`.
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
       ...(programId ? { "X-Program-Id": programId } : {}),
       ...(options.headers as Record<string, string> | undefined),
     },

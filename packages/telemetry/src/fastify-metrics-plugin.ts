@@ -45,6 +45,6 @@ export const createFastifyMetricsPlugin = fp<FastifyMetricsPluginOptions>(
   },
   {
     name: "fastify-metrics",
-    fastify: "^4.0.0",
+    fastify: "^5.0.0",
   },
 );
