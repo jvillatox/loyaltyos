@@ -97,6 +97,26 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
     }
   });
 
+  // Fastify 5 rejects a bodyless request that declares `Content-Type:
+  // application/json` (FST_ERR_CTP_EMPTY_JSON_BODY); Fastify 4 accepted it.
+  // External integrations (and the widget/MCP clients) still send that header
+  // on bodyless requests, so restore the Fastify 4 behavior server-side: an
+  // empty body is treated as no body, everything else delegates to the default
+  // JSON parser so the prototype-pollution protection is preserved.
+  const defaultJsonParser = app.getDefaultJsonParser("error", "error");
+  app.removeContentTypeParser("application/json");
+  app.addContentTypeParser("application/json", { parseAs: "string" }, (req, body, done) => {
+    if (body.length === 0) {
+      done(null, undefined);
+      return;
+    }
+    // `parseAs: "string"` guarantees a string body, but the overload's
+    // conditional type infers `string | Buffer`; the cast is safe. The default
+    // parser is callback-based and completes via `done`, so the union return
+    // type (void | Promise) is safely discarded.
+    void defaultJsonParser(req, body as string, done);
+  });
+
   // Metrics (before plugins to capture all traffic)
   const metricsRegistry = createMetricsRegistry();
   setupDefaultMetrics(metricsRegistry, "loyaltyos-api");
