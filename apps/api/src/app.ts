@@ -16,8 +16,7 @@ import Fastify from "fastify";
 import { prisma } from "./db.js";
 import { getBusinessMetricsRegistry } from "./lib/business-metrics.js";
 import { errorHandler } from "./lib/error-handler.js";
-import { MEMBER_TOKEN_PREFIX } from "./lib/member-session-token.js";
-import { hashToken, PAT_PREFIX } from "./lib/personal-access-token.js";
+import { buildRateLimitKey } from "./lib/rate-limit-key.js";
 import { adminRbacPlugin } from "./plugins/admin-rbac.js";
 import { adminSessionGuard } from "./plugins/admin-session-guard.js";
 import { authPlugin } from "./plugins/auth.js";
@@ -176,23 +175,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   await app.register(rateLimit, {
     max: 1000,
     timeWindow: "1 minute",
-    keyGenerator: (req) => {
-      const apiKey = req.headers["x-api-key"] as string | undefined;
-      if (apiKey) {
-        return hashToken(apiKey);
-      }
-      const authorization = req.headers.authorization;
-      const bearer = authorization?.startsWith("Bearer ")
-        ? authorization.slice("Bearer ".length)
-        : "";
-      if (bearer.startsWith(PAT_PREFIX)) {
-        return hashToken(bearer);
-      }
-      if (bearer.startsWith(MEMBER_TOKEN_PREFIX)) {
-        return hashToken(bearer);
-      }
-      return req.ip;
-    },
+    keyGenerator: buildRateLimitKey,
   });
 
   await app.register(swagger, {
