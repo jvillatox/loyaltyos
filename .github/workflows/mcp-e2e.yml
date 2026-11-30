@@ -8,9 +8,9 @@ on:
     branches: [main]
     paths:
       - "apps/mcp-server/**"
-      - "packages/api-contract/**"
-      - "apps/api/src/routes/**"
-      - "apps/api/src/__tests__/mcp.e2e.test.ts"
+      - "apps/api/**"
+      - "packages/**"
+      - "pnpm-lock.yaml"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
