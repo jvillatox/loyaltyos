@@ -61,9 +61,24 @@ const SECURITY_HEADERS: Record<string, string> = {
 
 let app: FastifyInstance;
 
+// helmet 8 reorders CSP directives; the order is semantically irrelevant, so
+// compare the header as a set of directives (split on ";", trimmed) while
+// asserting each directive's exact value, order-independent.
+function cspDirectives(header: string): string[] {
+  return header
+    .split(";")
+    .map((directive) => directive.trim())
+    .filter(Boolean)
+    .sort();
+}
+
 function expectSecurityHeaders(res: LightMyRequestResponse): void {
   for (const [header, value] of Object.entries(SECURITY_HEADERS)) {
-    expect(res.headers[header], header).toBe(value);
+    if (header === "content-security-policy") {
+      expect(cspDirectives(res.headers[header] as string), header).toEqual(cspDirectives(value));
+    } else {
+      expect(res.headers[header], header).toBe(value);
+    }
   }
 }
 
