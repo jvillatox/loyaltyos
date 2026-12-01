@@ -28,6 +28,9 @@ const mockPrisma = vi.hoisted(() => ({
     findUnique: vi.fn(),
     upsert: vi.fn(),
   },
+  member: {
+    findUnique: vi.fn(),
+  },
 }));
 
 vi.mock("@prisma/client", () => ({}));
@@ -188,6 +191,10 @@ describe("Opt-out logic", () => {
     );
     mockPrisma.memberNotificationPreferences.findUnique.mockResolvedValue({
       optedIn: true,
+    });
+    // The enqueue branch derives the owning organization from the member's program.
+    mockPrisma.member.findUnique.mockResolvedValue({
+      program: { organizationId: "org-1" },
     });
 
     const svc = new NotificationsService(mockPrisma as never);

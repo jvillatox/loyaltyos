@@ -114,6 +114,16 @@ export function createRepository(prisma: PrismaClient) {
       return prisma.notification.findFirst({ where: { id } });
     },
 
+    // Owning organization of the member's program. Used at enqueue time to backfill
+    // a legacy notification whose own organizationId is still NULL.
+    async findMemberProgramOrganizationId(memberId: string): Promise<string | null> {
+      const member = await prisma.member.findUnique({
+        where: { id: memberId },
+        select: { program: { select: { organizationId: true } } },
+      });
+      return member?.program?.organizationId ?? null;
+    },
+
     async updateNotificationStatus(
       id: string,
       status: string,

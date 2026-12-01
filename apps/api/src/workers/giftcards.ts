@@ -3,6 +3,7 @@ import { getBusinessMetrics } from "../lib/business-metrics.js";
 import { giftCardService } from "../lib/giftcard-setup.js";
 import { createWorker } from "../lib/queue.js";
 import {
+  forEachLegacyProgram,
   forEachOrganization,
   resolveGiftCardBatchOrganizationId,
   withOrganizationContext,
@@ -57,6 +58,16 @@ export function startOutstandingBalanceWorker(): void {
             row.total,
           );
         }
+      }
+    });
+    await forEachLegacyProgram(async (programId) => {
+      programCount++;
+      const rows = await giftCardService.getOutstandingBalances(programId);
+      for (const row of rows) {
+        bm.giftCardsOutstandingBalance.set(
+          { program_id: row.programId, currency: row.currency },
+          row.total,
+        );
       }
     });
     console.log(`[Worker] Outstanding balance refreshed for ${String(programCount)} programs`);

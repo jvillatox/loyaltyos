@@ -20,7 +20,7 @@ import { scheduleMemberTokenCleanup } from "./lib/member-session-token-setup.js"
 import { schedulePointAdjustmentExpiry } from "./lib/point-adjustment-setup.js";
 import { schedulePointsExpiry, schedulePointsSettlement } from "./lib/points-job-setup.js";
 import { createQueue } from "./lib/queue.js";
-import { forEachOrganization } from "./lib/tenancy-sweeps.js";
+import { forEachLegacyProgram, forEachOrganization } from "./lib/tenancy-sweeps.js";
 import {
   startGiftCardExpireWorker,
   startGiftCardGenerateWorker,
@@ -128,6 +128,13 @@ try {
                 });
                 getBusinessMetrics().activeMembersTotal.set({ program_id: id }, count);
               }
+            });
+            await forEachLegacyProgram(async (programId) => {
+              const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+              const count = await prisma.member.count({
+                where: { programId, lastActiveAt: { gt: oneHourAgo } },
+              });
+              getBusinessMetrics().activeMembersTotal.set({ program_id: programId }, count);
             });
           } catch (err) {
             app.log.error({ err }, "active members scheduler failed");

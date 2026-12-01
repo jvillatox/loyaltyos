@@ -96,6 +96,7 @@ export interface BusinessMetrics {
   // Tenancy
   tenantMissingContextTotal: Counter;
   sweepOrgFailureTotal: Counter;
+  sweepLegacyProgramTotal: Counter;
 }
 
 export function createBusinessMetrics(registry: Registry): BusinessMetrics {
@@ -233,6 +234,13 @@ export function createBusinessMetrics(registry: Registry): BusinessMetrics {
     registers: [registry],
   });
 
+  const sweepLegacyProgramTotal = new Counter({
+    name: "loyaltyos_sweep_legacy_program_total",
+    help: "Number of background sweep passes over a program whose organizationId is still NULL (processed only under TENANCY_RLS=off)",
+    labelNames: ["program_id"] as unknown as string[],
+    registers: [registry],
+  });
+
   return {
     pointsEarnedTotal,
     pointsRedeemedTotal,
@@ -253,6 +261,7 @@ export function createBusinessMetrics(registry: Registry): BusinessMetrics {
     giftCardsOutstandingBalance,
     tenantMissingContextTotal,
     sweepOrgFailureTotal,
+    sweepLegacyProgramTotal,
   };
 }
 
