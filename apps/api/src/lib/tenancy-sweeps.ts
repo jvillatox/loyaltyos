@@ -1,4 +1,5 @@
 import { resolveTenantRlsMode, runWithTenant } from "@loyaltyos/tenancy";
+import { Prisma } from "@prisma/client";
 
 import { prisma } from "../db.js";
 import { getBusinessMetrics } from "./business-metrics.js";
@@ -26,27 +27,62 @@ export interface OrgSweepSummary {
   failed: OrgSweepFailure[];
 }
 
+// True when `error` is the Postgres "function does not exist" failure (SQLSTATE
+// 42883), which Prisma surfaces as a P2010 raw-query failure with `meta.code`.
+function isUndefinedFunction(error: unknown): boolean {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    (error.meta as { code?: string } | undefined)?.code === "42883"
+  );
+}
+
 // Lists organization ids for a per-org sweep. The primary path is the
 // SECURITY DEFINER function (works under any RLS mode); before tenancy:provision
 // has run (dev, single-URL mode, TENANCY_RLS=off) it falls back to the distinct
 // organizationIds already backfilled onto Program — safe because RLS policies are
 // only installed under `enforce`, which the boot guard gates on provision.
+//
+// The fallback is deliberately narrow: it runs only under `off` AND when the
+// failure is specifically "function does not exist". Any other error — and any
+// failure under audit/enforce — propagates rather than being swallowed into an
+// empty (but "successful") sweep.
 export async function listOrganizationIds(db: OrgLookupDb = prisma): Promise<string[]> {
+  let ids: string[];
   try {
     const rows = await db.$queryRawUnsafe<{ id: string }[]>(
       `SELECT x AS "id" FROM public.${LIST_ORGS_FUNCTION}() AS f(x)`,
     );
-    return rows.map((row) => row.id);
-  } catch {
-    try {
-      const rows = await db.$queryRawUnsafe<{ id: string }[]>(
-        `SELECT DISTINCT "organizationId" AS "id" FROM "Program" WHERE "organizationId" IS NOT NULL`,
-      );
-      return rows.map((row) => row.id);
-    } catch {
-      return [];
+    ids = rows.map((row) => row.id);
+  } catch (error) {
+    if (resolveTenantRlsMode() !== "off" || !isUndefinedFunction(error)) {
+      throw error;
+    }
+    const rows = await db.$queryRawUnsafe<{ id: string }[]>(
+      `SELECT DISTINCT "organizationId" AS "id" FROM "Program" WHERE "organizationId" IS NOT NULL`,
+    );
+    ids = rows.map((row) => row.id);
+  }
+
+  // An empty org list is only legitimate when there are no programs at all. If
+  // programs exist but no orgs resolved, the org resolver or tenancy backfill is
+  // broken — fail visibly instead of reporting a successful sweep that processed
+  // nothing.
+  if (ids.length === 0) {
+    const programRows = await db.$queryRawUnsafe<{ n: number }[]>(
+      `SELECT COUNT(*)::int AS "n" FROM "Program"`,
+    );
+    if ((programRows[0]?.n ?? 0) > 0) {
+      const message =
+        "listOrganizationIds returned no organizations while programs exist — " +
+        "the org resolver or tenancy backfill is not provisioned; refusing to run " +
+        "a sweep that would process nothing";
+      getBusinessMetrics().sweepOrgFailureTotal.inc({ organization_id: "<none>" });
+      console.error(`[Tenancy] ${message}`);
+      throw new Error(message);
     }
   }
+
+  return ids;
 }
 
 // Runs `fn` once per organization inside its own tenant context, isolating one
@@ -71,6 +107,43 @@ export async function forEachOrganization(
     }
   }
   return { processed: ids.length - failed.length, failed };
+}
+
+// Program ids whose organizationId is still NULL. These are invisible to
+// `listOrganizationIds` (which only returns org ids) and would otherwise be
+// silently skipped by a per-org sweep.
+export async function listLegacyProgramIds(db: OrgLookupDb = prisma): Promise<string[]> {
+  const rows = await db.$queryRawUnsafe<{ id: string }[]>(
+    `SELECT id FROM "Program" WHERE "organizationId" IS NULL`,
+  );
+  return rows.map((row) => row.id);
+}
+
+// Runs `fn` once per program whose organizationId is still NULL (pre-backfill).
+// Under `off` these form the legacy group and are processed exactly as before
+// PR 11 — no tenant context — with a warning + metric per program. Under
+// `audit`/`enforce` they cannot be tenant-scoped, so the sweep fails loudly
+// naming each programId rather than silently skipping them.
+export async function forEachLegacyProgram(
+  fn: (programId: string) => Promise<void>,
+  db: OrgLookupDb = prisma,
+): Promise<{ processed: number }> {
+  const ids = await listLegacyProgramIds(db);
+  if (ids.length === 0) return { processed: 0 };
+
+  if (resolveTenantRlsMode() !== "off") {
+    throw new Error(
+      `Refusing to sweep ${String(ids.length)} program(s) without organizationId under ` +
+        `TENANCY_RLS=${resolveTenantRlsMode()}: ${ids.join(", ")}. Run tenancy:backfill first.`,
+    );
+  }
+
+  for (const programId of ids) {
+    getBusinessMetrics().sweepLegacyProgramTotal.inc({ program_id: programId });
+    console.warn(`[Tenancy] program ${programId} has no organizationId; processing as legacy`);
+    await fn(programId);
+  }
+  return { processed: ids.length };
 }
 
 // Resolves the owning organization for a notification id (legacy job drain).

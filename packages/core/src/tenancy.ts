@@ -25,6 +25,21 @@ export async function deriveOrganizationId(
   return requireOrganizationId(program, `Program "${programId}"`);
 }
 
+// Lenient variant for background sweeps processing legacy (pre-backfill) data.
+// Returns `null` instead of throwing when the program has no organizationId yet,
+// so off-mode installs can still expire/settle points on not-yet-backfilled
+// programs. Interactive writes keep the strict `deriveOrganizationId` (§4).
+export async function deriveOrganizationIdOrNull(
+  db: ProgramOrgReader,
+  programId: string,
+): Promise<string | null> {
+  const program = await db.program.findUnique({
+    where: { id: programId },
+    select: { organizationId: true },
+  });
+  return program?.organizationId ?? null;
+}
+
 // Extracts `organizationId` from an already-read parent row, failing loudly when it
 // is still NULL. Used by the §3.1 child tables that have no `programId` (e.g.
 // MemberTier → Member, GiftCard → GiftCardBatch): the caller reads the parent with

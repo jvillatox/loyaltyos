@@ -185,7 +185,13 @@ export class NotificationsService {
     // If an async queue is configured, enqueue and return immediately. The owning
     // organization rides the payload so the worker can fix its tenant context.
     if (this.enqueueFn) {
-      await this.enqueueFn(id, notification.organizationId ?? undefined);
+      // A legacy notification (pre-backfill) has a NULL organizationId; derive it
+      // from the member's program so the worker still gets a tenant context.
+      const organizationId =
+        notification.organizationId ??
+        (await this.repo.findMemberProgramOrganizationId(notification.memberId)) ??
+        undefined;
+      await this.enqueueFn(id, organizationId);
       return notification;
     }
 

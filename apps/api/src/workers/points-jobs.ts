@@ -3,7 +3,7 @@ import { PointsService } from "@loyaltyos/core";
 import { prisma } from "../db.js";
 import { sendExpiryReminders } from "../lib/points-reminder.js";
 import { createWorker } from "../lib/queue.js";
-import { forEachOrganization } from "../lib/tenancy-sweeps.js";
+import { forEachLegacyProgram, forEachOrganization } from "../lib/tenancy-sweeps.js";
 
 const points = new PointsService(prisma);
 
@@ -41,6 +41,9 @@ export function startPointsSettlementWorker(): void {
     await forEachOrganization(async (organizationId) => {
       settled += await settlePendingForOrg(organizationId);
     });
+    await forEachLegacyProgram(async (programId) => {
+      settled += await points.settlePending(programId);
+    });
     console.log(`[Worker] Points settlement: ${String(settled)} transactions settled`);
   });
 
@@ -55,6 +58,10 @@ export function startPointsExpiryWorker(): void {
       const result = await expireForOrg(organizationId);
       expired += result.expired;
       reminded += result.reminded;
+    });
+    await forEachLegacyProgram(async (programId) => {
+      expired += await points.expire(programId);
+      reminded += await sendExpiryReminders(programId);
     });
     console.log(
       `[Worker] Points expiry: ${String(expired)} lots/accounts expired, ${String(reminded)} reminders sent`,

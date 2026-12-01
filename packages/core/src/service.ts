@@ -4,7 +4,7 @@ import { addMonths, lotExpiresAt } from "./expiry.js";
 import { applyTxToBalance } from "./ledger.js";
 import { createRepository } from "./repository.js";
 import { calculateEffectiveAmount, evaluateRules } from "./rules.js";
-import { deriveOrganizationId } from "./tenancy.js";
+import { deriveOrganizationId, deriveOrganizationIdOrNull } from "./tenancy.js";
 import type {
   AdjustInput,
   AdjustResult,
@@ -472,7 +472,7 @@ export class PointsService {
     });
 
     const program = await this.programExpiry(programId);
-    const organizationId = await deriveOrganizationId(this.prisma, programId);
+    const organizationId = await deriveOrganizationIdOrNull(this.prisma, programId);
     let settled = 0;
     for (const tx of due) {
       const moved = await this.prisma.$transaction(async (db) => {
@@ -555,7 +555,7 @@ export class PointsService {
 
   private async expireLots(programId: string, now: Date): Promise<number> {
     const lots = await this.repo.findExpiredLots(programId, now);
-    const organizationId = await deriveOrganizationId(this.prisma, programId);
+    const organizationId = await deriveOrganizationIdOrNull(this.prisma, programId);
     let expired = 0;
     for (const lot of lots) {
       try {
@@ -611,7 +611,7 @@ export class PointsService {
   ): Promise<number> {
     if (!program.changedAt) return 0;
     const accounts = await this.repo.findActiveAccounts(programId);
-    const organizationId = await deriveOrganizationId(this.prisma, programId);
+    const organizationId = await deriveOrganizationIdOrNull(this.prisma, programId);
     let expired = 0;
     for (const account of accounts) {
       try {
@@ -752,7 +752,7 @@ export class PointsService {
     horizonDays = 30,
   ): Promise<number> {
     const deadlines = await this.upcomingExpiries(programId, now, horizonDays);
-    const organizationId = await deriveOrganizationId(this.prisma, programId);
+    const organizationId = await deriveOrganizationIdOrNull(this.prisma, programId);
     let sent = 0;
     for (const deadline of deadlines) {
       try {

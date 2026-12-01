@@ -133,6 +133,9 @@ END
 $fn$;`,
   );
   await db.$executeRawUnsafe(
+    `REVOKE EXECUTE ON FUNCTION public.${LIST_ORGS_FUNCTION}() FROM PUBLIC;`,
+  );
+  await db.$executeRawUnsafe(
     `GRANT EXECUTE ON FUNCTION public.${LIST_ORGS_FUNCTION}() TO ${appRole};`,
   );
 
@@ -148,32 +151,49 @@ AS $fn$
 $fn$;`,
   );
   await db.$executeRawUnsafe(
+    `REVOKE EXECUTE ON FUNCTION public.${ORG_FOR_PROGRAM_FUNCTION}(text) FROM PUBLIC;`,
+  );
+  await db.$executeRawUnsafe(
     `GRANT EXECUTE ON FUNCTION public.${ORG_FOR_PROGRAM_FUNCTION}(text) TO ${appRole};`,
   );
 
   // Resolves the owning organization for a notification id (legacy job drain).
+  // A pre-backfill row has a NULL organizationId, so fall back to the member's
+  // program via app_org_for_program (which itself reads Program.organizationId).
   await db.$executeRawUnsafe(
     `CREATE OR REPLACE FUNCTION public.${ORG_FOR_NOTIFICATION_FUNCTION}(p_notification_id text)
 RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $fn$
-  SELECT "organizationId" FROM public."Notification" WHERE "id" = p_notification_id
+  SELECT COALESCE(n."organizationId", public.${ORG_FOR_PROGRAM_FUNCTION}(m."programId"))
+  FROM public."Notification" n
+  LEFT JOIN public."Member" m ON m."id" = n."memberId"
+  WHERE n."id" = p_notification_id
 $fn$;`,
+  );
+  await db.$executeRawUnsafe(
+    `REVOKE EXECUTE ON FUNCTION public.${ORG_FOR_NOTIFICATION_FUNCTION}(text) FROM PUBLIC;`,
   );
   await db.$executeRawUnsafe(
     `GRANT EXECUTE ON FUNCTION public.${ORG_FOR_NOTIFICATION_FUNCTION}(text) TO ${appRole};`,
   );
 
   // Resolves the owning organization for a gift-card batch id (legacy job drain).
+  // A pre-backfill batch has a NULL organizationId, so fall back to its program.
   await db.$executeRawUnsafe(
     `CREATE OR REPLACE FUNCTION public.${ORG_FOR_GIFTCARD_BATCH_FUNCTION}(p_batch_id text)
 RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $fn$
-  SELECT "organizationId" FROM public."GiftCardBatch" WHERE "id" = p_batch_id
+  SELECT COALESCE(b."organizationId", public.${ORG_FOR_PROGRAM_FUNCTION}(b."programId"))
+  FROM public."GiftCardBatch" b
+  WHERE b."id" = p_batch_id
 $fn$;`,
+  );
+  await db.$executeRawUnsafe(
+    `REVOKE EXECUTE ON FUNCTION public.${ORG_FOR_GIFTCARD_BATCH_FUNCTION}(text) FROM PUBLIC;`,
   );
   await db.$executeRawUnsafe(
     `GRANT EXECUTE ON FUNCTION public.${ORG_FOR_GIFTCARD_BATCH_FUNCTION}(text) TO ${appRole};`,
