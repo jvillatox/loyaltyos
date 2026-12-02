@@ -11,6 +11,7 @@ const mockAdminLogin = vi.hoisted(() => vi.fn());
 const mockAdminLogout = vi.hoisted(() => vi.fn());
 const mockAdminSwitchOrganization = vi.hoisted(() => vi.fn());
 const mockSetOnUnauthorized = vi.hoisted(() => vi.fn());
+const mockSetOnTenancyScopeChanged = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/api-client", () => ({
   fetchAdminMe: mockFetchAdminMe,
@@ -18,6 +19,7 @@ vi.mock("@/lib/api-client", () => ({
   adminLogout: mockAdminLogout,
   adminSwitchOrganization: mockAdminSwitchOrganization,
   setOnUnauthorized: mockSetOnUnauthorized,
+  setOnTenancyScopeChanged: mockSetOnTenancyScopeChanged,
 }));
 
 import { RequireAuth } from "../../components/auth/require-auth";
@@ -147,6 +149,53 @@ describe("AdminAuthProvider.switchOrganization", () => {
     // The failed switch must not clear the admin, and /admin/me is not refetched.
     expect(await screen.findByText("admin:admin-1")).toBeTruthy();
     expect(mockFetchAdminMe).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("AdminAuthProvider.tenancyScopeChanged", () => {
+  it("clears the cache and refetches /admin/me when a 409 TENANCY_SCOPE_CHANGED fires", async () => {
+    mockFetchAdminMe.mockResolvedValueOnce(ADMIN).mockResolvedValueOnce({
+      ...ADMIN,
+      organizationId: "org-2",
+      programId: "prog-2",
+      notice: "ORG_UNAVAILABLE",
+    });
+
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["members"], [{ id: "stale" }]);
+
+    function ScopeProbe(): JSX.Element {
+      const { admin, loading } = useAdminAuth();
+      if (loading) return <div>loading</div>;
+      return (
+        <div>
+          admin:{admin?.programId}:{admin?.notice ?? "none"}
+        </div>
+      );
+    }
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <AdminAuthProvider>
+            <ScopeProbe />
+          </AdminAuthProvider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("admin:prog-1:none")).toBeTruthy();
+    expect(queryClient.getQueryData(["members"])).toBeDefined();
+
+    // Simulate a 409 TENANCY_SCOPE_CHANGED: invoke the handler the provider
+    // registered through the api-client bridge.
+    const handler = mockSetOnTenancyScopeChanged.mock.calls.at(-1)?.[0] as (() => void) | undefined;
+    expect(handler).toBeTypeOf("function");
+    handler?.();
+
+    expect(await screen.findByText("admin:prog-2:ORG_UNAVAILABLE")).toBeTruthy();
+    expect(queryClient.getQueryData(["members"])).toBeUndefined();
+    expect(mockFetchAdminMe).toHaveBeenCalledTimes(2);
   });
 });
 

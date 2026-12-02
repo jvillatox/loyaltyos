@@ -624,6 +624,131 @@ describe("unavailable active org/program falls back with a notice", () => {
   });
 });
 
+describe("unavailable active org 409s non-/admin/me requests", () => {
+  it("a POST create responds 409 TENANCY_SCOPE_CHANGED and creates nothing", async () => {
+    const email = `taa-scope-409-${suffix}@loyaltyos.dev`;
+    const { user } = await createTestAdmin(prisma, {
+      email,
+      password: "pw-scope-409",
+      role: "OPERATOR",
+      programId: programAId,
+    });
+
+    try {
+      const second = await prisma.organizationMembership.create({
+        data: {
+          userId: user.id,
+          organizationId: orgTwoId,
+          role: "OPERATOR",
+          programIds: [programTwoId],
+          status: "ACTIVE",
+        },
+      });
+
+      const cookie = await loginAs(email, "pw-scope-409");
+      const switched = await app.inject({
+        method: "POST",
+        url: "/api/v1/admin/organizations/active",
+        headers: { cookie },
+        payload: { organizationId: orgTwoId, programId: programTwoId },
+      });
+      expect(switched.statusCode).toBe(200);
+      const newCookie = switched.cookies.find((c) => c.name === "loyaltyos_admin_session");
+
+      // Disable the now-active org membership; the session still points at it.
+      await prisma.organizationMembership.update({
+        where: { id: second.id },
+        data: { status: "DISABLED" },
+      });
+
+      const create = await app.inject({
+        method: "POST",
+        url: "/api/v1/admin/campaigns",
+        headers: { cookie: `${newCookie?.name}=${newCookie?.value}` },
+        payload: { name: `taa-scope-409-campaign-${suffix}`, type: "BONUS_POINTS" },
+      });
+      expect(create.statusCode).toBe(409);
+      expect(create.json().error.code).toBe("TENANCY_SCOPE_CHANGED");
+
+      // Nothing was written in any org: the write must not silently execute in
+      // the fallback org.
+      const created = await prisma.campaign.count({
+        where: { name: `taa-scope-409-campaign-${suffix}` },
+      });
+      expect(created).toBe(0);
+    } finally {
+      await deleteTestAdmin(prisma, email);
+    }
+  });
+
+  it("GET /admin/me falls back, persists it, and the next request works without notice", async () => {
+    const email = `taa-me-persist-${suffix}@loyaltyos.dev`;
+    const { user } = await createTestAdmin(prisma, {
+      email,
+      password: "pw-me-persist",
+      role: "OPERATOR",
+      programId: programAId,
+    });
+
+    try {
+      const second = await prisma.organizationMembership.create({
+        data: {
+          userId: user.id,
+          organizationId: orgTwoId,
+          role: "OPERATOR",
+          programIds: [programTwoId],
+          status: "ACTIVE",
+        },
+      });
+
+      const cookie = await loginAs(email, "pw-me-persist");
+      const switched = await app.inject({
+        method: "POST",
+        url: "/api/v1/admin/organizations/active",
+        headers: { cookie },
+        payload: { organizationId: orgTwoId, programId: programTwoId },
+      });
+      expect(switched.statusCode).toBe(200);
+      const newCookie = switched.cookies.find((c) => c.name === "loyaltyos_admin_session");
+
+      await prisma.organizationMembership.update({
+        where: { id: second.id },
+        data: { status: "DISABLED" },
+      });
+
+      const me = await app.inject({
+        method: "GET",
+        url: "/api/v1/admin/me",
+        headers: { cookie: `${newCookie?.name}=${newCookie?.value}` },
+      });
+      expect(me.statusCode).toBe(200);
+      expect(me.json().data.organizationId).toBe(DEFAULT_ORG_ID);
+      expect(me.json().data.notice).toBe("ORG_UNAVAILABLE");
+      const rotatedCookie = me.cookies.find((c) => c.name === "loyaltyos_admin_session");
+      expect(rotatedCookie).toBeDefined();
+
+      // The rotated session resolves cleanly: no notice, and a normal request works.
+      const meAgain = await app.inject({
+        method: "GET",
+        url: "/api/v1/admin/me",
+        headers: { cookie: `${rotatedCookie?.name}=${rotatedCookie?.value}` },
+      });
+      expect(meAgain.statusCode).toBe(200);
+      expect(meAgain.json().data.organizationId).toBe(DEFAULT_ORG_ID);
+      expect(meAgain.json().data.notice).toBeNull();
+
+      const campaigns = await app.inject({
+        method: "GET",
+        url: "/api/v1/admin/campaigns",
+        headers: { cookie: `${rotatedCookie?.name}=${rotatedCookie?.value}` },
+      });
+      expect(campaigns.statusCode).toBe(200);
+    } finally {
+      await deleteTestAdmin(prisma, email);
+    }
+  });
+});
+
 describe("a PAT cannot switch org/program", () => {
   it("POST /admin/organizations/active is 403 for a PAT", async () => {
     const email = `taa-pat-switch-${suffix}@loyaltyos.dev`;

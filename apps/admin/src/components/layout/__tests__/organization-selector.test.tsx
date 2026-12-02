@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ChangeEvent, ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   admin: null as unknown,
@@ -67,6 +67,10 @@ function admin(overrides: Record<string, unknown>): Record<string, unknown> {
     ...overrides,
   };
 }
+
+beforeEach(() => {
+  mockSwitchOrganization.mockResolvedValue({ ok: true });
+});
 
 afterEach(() => {
   cleanup();

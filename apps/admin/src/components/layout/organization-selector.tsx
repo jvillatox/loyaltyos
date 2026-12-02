@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -18,6 +19,7 @@ import { useAdminAuth } from "@/lib/auth-context";
 export function OrganizationSelector(): JSX.Element | null {
   const { t } = useTranslation();
   const { admin, switchOrganization } = useAdminAuth();
+  const [error, setError] = useState<string | null>(null);
 
   const organizations = admin?.organizations ?? [];
   const organizationId = admin?.organizationId ?? "";
@@ -32,15 +34,21 @@ export function OrganizationSelector(): JSX.Element | null {
   }
 
   function handleOrgChange(nextOrgId: string): void {
-    void switchOrganization(nextOrgId);
+    setError(null);
+    void switchOrganization(nextOrgId).then((result) => {
+      if (!result.ok) setError(t("organization.switchError"));
+    });
   }
 
   function handleProgramChange(nextProgramId: string): void {
-    void switchOrganization(organizationId, nextProgramId);
+    setError(null);
+    void switchOrganization(organizationId, nextProgramId).then((result) => {
+      if (!result.ok) setError(t("organization.switchError"));
+    });
   }
 
   return (
-    <div className="space-y-3 border-b px-4 py-3">
+    <div className="shrink-0 space-y-3 border-b px-4 py-3">
       {showOrg && (
         <div className="space-y-1">
           <label className="text-xs text-muted-foreground">
@@ -77,6 +85,7 @@ export function OrganizationSelector(): JSX.Element | null {
           </Select>
         </div>
       )}
+      {error && <p className="text-xs text-destructive">{error}</p>}
     </div>
   );
 }
