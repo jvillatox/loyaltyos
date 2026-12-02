@@ -7,7 +7,37 @@ import { mapAxiosError } from "../errors.js";
 
 const programConfigGetInputSchema = z.object({});
 
+const organizationScopeGetInputSchema = z.object({});
+
 const webhooksListInputSchema = z.object({});
+
+export async function organizationScopeGet(
+  client: LoyaltyOSClient,
+): Promise<{ content: { type: "text"; text: string }[] }> {
+  try {
+    const me = await client.get<{
+      data: { organizationId: string | null; organizations: unknown; programId: string };
+    }>("/api/v1/admin/me");
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify(
+            {
+              organizationId: me.data.organizationId,
+              organizations: me.data.organizations,
+              programId: me.data.programId,
+            },
+            null,
+            2,
+          ),
+        },
+      ],
+    };
+  } catch (error) {
+    mapAxiosError(error);
+  }
+}
 
 export function registerProgramTools(server: McpServer, client: LoyaltyOSClient): void {
   registerContract({
@@ -41,6 +71,20 @@ export function registerProgramTools(server: McpServer, client: LoyaltyOSClient)
         mapAxiosError(error);
       }
     },
+  );
+
+  registerContract({
+    name: "organization_scope_get",
+    method: "GET",
+    path: "/api/v1/admin/me",
+    permission: "read",
+    inputSchema: organizationScopeGetInputSchema,
+  });
+  server.tool(
+    "organization_scope_get",
+    "Read the authenticated admin's active organization and program scope (via /admin/me).",
+    organizationScopeGetInputSchema.shape,
+    async () => organizationScopeGet(client),
   );
 
   registerContract({

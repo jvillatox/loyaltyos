@@ -27,13 +27,14 @@ cd apps/mcp-server && pnpm dev:sse
 
 ## Environment Variables
 
-| Variable             | Default                 | Description                                |
-| -------------------- | ----------------------- | ------------------------------------------ |
-| `MCP_TRANSPORT`      | `stdio`                 | Transport mode: `stdio` or `sse`           |
-| `MCP_SERVER_PORT`    | `3010`                  | HTTP port when running in SSE mode         |
-| `MCP_RATE_LIMIT_RPM` | `100`                   | Max tool calls per minute                  |
-| `LOYALTYOS_API_URL`  | `http://localhost:3002` | Internal URL to the LoyaltyOS REST API     |
-| `LOYALTYOS_TOKEN`    | —                       | Personal access token used to call the API |
+| Variable               | Default                 | Description                                                    |
+| ---------------------- | ----------------------- | -------------------------------------------------------------- |
+| `MCP_TRANSPORT`        | `stdio`                 | Transport mode: `stdio` or `sse`                               |
+| `MCP_SERVER_PORT`      | `3010`                  | HTTP port when running in SSE mode                             |
+| `MCP_RATE_LIMIT_RPM`   | `100`                   | Max tool calls per minute                                      |
+| `LOYALTYOS_API_URL`    | `http://localhost:3002` | Internal URL to the LoyaltyOS REST API                         |
+| `LOYALTYOS_TOKEN`      | —                       | Personal access token used to call the API                     |
+| `LOYALTYOS_PROGRAM_ID` | —                       | Optional: pin every tool to a program (sent as `X-Program-Id`) |
 
 ## Personal Access Tokens
 
@@ -55,6 +56,14 @@ pnpm --filter @loyaltyos/api admin:token:create \
 
 The plaintext token is printed exactly once. Copy it into `LOYALTYOS_TOKEN`. A
 missing token is reported on startup and every tool call is rejected until one is set.
+
+### Program selection
+
+Every tool runs in the PAT's organization and, by default, its default program. To
+pin all tools to a specific in-scope program, set `LOYALTYOS_PROGRAM_ID`; the server
+sends it as the `X-Program-Id` header and the API rejects an out-of-scope value with
+`FORBIDDEN`. Use the `organization_scope_get` tool to inspect the active organization
+and program before acting.
 
 ## Claude Code Integration
 
@@ -152,10 +161,11 @@ returned so a retry with the same key applies a single adjustment.
 
 ### Program
 
-| Tool                 | Description                                                               |
-| -------------------- | ------------------------------------------------------------------------- |
-| `program_config_get` | Get the program config (composes /admin/me → /admin/programs/:id + tiers) |
-| `webhooks_list`      | List configured webhooks for the loyalty program                          |
+| Tool                     | Description                                                               |
+| ------------------------ | ------------------------------------------------------------------------- |
+| `program_config_get`     | Get the program config (composes /admin/me → /admin/programs/:id + tiers) |
+| `organization_scope_get` | Read the authenticated admin's active organization + program scope        |
+| `webhooks_list`          | List configured webhooks for the loyalty program                          |
 
 ### Analytics
 

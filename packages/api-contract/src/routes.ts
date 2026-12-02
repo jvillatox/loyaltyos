@@ -9,11 +9,15 @@ export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
  * `can(role, permission)`. A route that is registered but missing from this map
  * is denied for everyone (deny-by-default), and the RBAC test suite fails.
  *
- * `login`, `logout`, and `me` are intentionally absent: they are handled by the
- * auth plugin (login/logout are public) and the plugin special-cases `me` for
- * any authenticated admin.
+ * `login` and `logout` are intentionally absent: they are public and handled by
+ * the auth plugin. `me` is listed (permission `read`) so MCP tools that read the
+ * admin's own scope resolve against this manifest, but it remains self-service —
+ * the RBAC plugin short-circuits `ADMIN_SELF_SERVICE_PATHS` before consulting the
+ * permission map.
  */
 export const ADMIN_ROUTE_ENTRIES: readonly (readonly [HttpMethod, string, Permission])[] = [
+  // admin self
+  ["GET", "/api/v1/admin/me", "read"],
   // tiers
   ["POST", "/api/v1/admin/tiers", "tiers.write"],
   ["GET", "/api/v1/admin/tiers", "read"],

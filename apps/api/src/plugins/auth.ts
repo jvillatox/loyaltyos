@@ -38,6 +38,9 @@ declare module "fastify" {
     // Active organization id resolved from the admin's membership. Null in
     // `legacy` mode where the org is derived from programId instead.
     organizationId: string | null;
+    // Set when the persisted active org/program was unavailable and the request
+    // fell back to a valid one, so the panel can explain the switch (PR 12).
+    tenancyNotice: "ORG_UNAVAILABLE" | "PROGRAM_UNAVAILABLE" | null;
     patId: string | null;
     memberTokenReadOnly: boolean;
     actor: AuditActor;
@@ -84,6 +87,7 @@ async function authPluginImpl(app: FastifyInstance): Promise<void> {
   app.decorateRequest("adminId", null);
   app.decorateRequest("adminRole", null);
   app.decorateRequest("organizationId", null);
+  app.decorateRequest("tenancyNotice", null);
   app.decorateRequest("patId", null);
   app.decorateRequest("memberTokenReadOnly", false);
   // Fastify 5 rejects reference-type request decorators (the object would be
@@ -173,24 +177,46 @@ async function authPluginImpl(app: FastifyInstance): Promise<void> {
               }
 
               const activeOrgId = session.activeOrganizationId ?? null;
-              const membership = activeOrgId
-                ? await prisma.organizationMembership.findUnique({
-                    where: {
-                      userId_organizationId: { userId: user.id, organizationId: activeOrgId },
-                    },
-                  })
-                : await resolveDefaultMembership(prisma, { id: user.id, email });
-              if (!membership || membership.status !== "ACTIVE") {
+              let notice: "ORG_UNAVAILABLE" | "PROGRAM_UNAVAILABLE" | null = null;
+
+              let membership: OrganizationMembership | null;
+              if (activeOrgId) {
+                const activeMembership = await prisma.organizationMembership.findUnique({
+                  where: {
+                    userId_organizationId: { userId: user.id, organizationId: activeOrgId },
+                  },
+                });
+                if (activeMembership && activeMembership.status === "ACTIVE") {
+                  membership = activeMembership;
+                } else {
+                  // The persisted active org is gone (deleted or disabled). Fall
+                  // back to another ACTIVE membership instead of a bare 401; the
+                  // panel explains the switch via the notice.
+                  const fallback = await resolveDefaultMembership(prisma, { id: user.id, email });
+                  if (fallback) notice = "ORG_UNAVAILABLE";
+                  membership = fallback;
+                }
+              } else {
+                membership = await resolveDefaultMembership(prisma, { id: user.id, email });
+              }
+              if (!membership) {
                 throw new LoyaltyError("UNAUTHORIZED", 401);
               }
 
               const adminUser = await resolveAdminUserByEmail(prisma, email);
+              const sessionProgramId = session.activeProgramId ?? null;
               const programId = await resolveSessionProgramId(
                 membership,
-                session.activeProgramId ?? null,
+                sessionProgramId,
                 request.headers["x-program-id"] as string | undefined,
                 adminUser?.programId ?? null,
               );
+              // The persisted program is out of scope (moved org or narrowed
+              // membership), so a fallback program was chosen. Keep an org-level
+              // notice when present — the org change is the headline.
+              if (sessionProgramId && programId !== sessionProgramId) {
+                notice = notice ?? "PROGRAM_UNAVAILABLE";
+              }
 
               request.userId = user.id;
               request.adminId = adminUser?.id ?? null;
@@ -198,6 +224,7 @@ async function authPluginImpl(app: FastifyInstance): Promise<void> {
               request.organizationId = membership.organizationId;
               request.programId = programId ?? "";
               request.apiKeyScope = "SERVER";
+              request.tenancyNotice = notice;
               request.actor = {
                 type: "ADMIN_USER",
                 id: user.id,
@@ -289,6 +316,8 @@ async function authPluginImpl(app: FastifyInstance): Promise<void> {
         request.programId = programId ?? "";
         request.apiKeyScope = "SERVER";
         request.patId = token.id;
+        // A PAT never falls back across the tenant boundary, so there is no notice.
+        request.tenancyNotice = null;
         request.actor = {
           type: "ADMIN_USER",
           id: membership.userId,

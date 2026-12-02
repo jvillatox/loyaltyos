@@ -279,3 +279,22 @@ export async function resolveDefaultProgramId(
   }
   return null;
 }
+
+// Lists the programs a membership may administer. A whole-org membership (empty
+// `programIds`) spans every program in the org; an enumerated membership is
+// limited to its listed programs. Both are constrained to the membership's org
+// and ordered deterministically (createdAt ASC, id ASC) for a stable UI order.
+export async function listMembershipPrograms(
+  db: TenantDb,
+  membership: MembershipScope,
+): Promise<{ id: string; name: string }[]> {
+  const where =
+    membership.programIds.length === 0
+      ? { organizationId: membership.organizationId }
+      : { organizationId: membership.organizationId, id: { in: membership.programIds } };
+  return db.program.findMany({
+    where,
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { id: true, name: true },
+  });
+}

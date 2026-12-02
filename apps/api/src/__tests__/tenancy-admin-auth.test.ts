@@ -463,6 +463,165 @@ describe("/admin/me", () => {
       await deleteTestAdmin(prisma, email);
     }
   });
+
+  it("returns the organization scope with in-scope programs and no notice", async () => {
+    const email = `taa-me-org-${suffix}@loyaltyos.dev`;
+    await createTestAdmin(prisma, {
+      email,
+      password: "pw-me-org",
+      role: "OPERATOR",
+      programId: programAId,
+    });
+
+    try {
+      const cookie = await loginAs(email, "pw-me-org");
+      const res = await app.inject({
+        method: "GET",
+        url: "/api/v1/admin/me",
+        headers: { cookie },
+      });
+      expect(res.statusCode).toBe(200);
+      const data = res.json().data as {
+        organizationId: string | null;
+        organizations: { id: string; name: string; role: string; programs: { id: string }[] }[];
+        notice: string | null;
+      };
+      expect(data.organizationId).toBe(DEFAULT_ORG_ID);
+      expect(data.organizations).toHaveLength(1);
+      expect(data.organizations[0].id).toBe(DEFAULT_ORG_ID);
+      expect(data.organizations[0].role).toBe("OPERATOR");
+      // The membership is enumerated to [programAId], so programBId is excluded.
+      expect(data.organizations[0].programs.map((p) => p.id)).toEqual([programAId]);
+      expect(data.notice).toBeNull();
+    } finally {
+      await deleteTestAdmin(prisma, email);
+    }
+  });
+});
+
+describe("unavailable active org/program falls back with a notice", () => {
+  it("falls back to another ACTIVE membership and sets ORG_UNAVAILABLE", async () => {
+    const email = `taa-fallback-org-${suffix}@loyaltyos.dev`;
+    const { user } = await createTestAdmin(prisma, {
+      email,
+      password: "pw-fallback-org",
+      role: "OPERATOR",
+      programId: programAId,
+    });
+
+    try {
+      const second = await prisma.organizationMembership.create({
+        data: {
+          userId: user.id,
+          organizationId: orgTwoId,
+          role: "OPERATOR",
+          programIds: [programTwoId],
+          status: "ACTIVE",
+        },
+      });
+
+      const cookie = await loginAs(email, "pw-fallback-org");
+      const switched = await app.inject({
+        method: "POST",
+        url: "/api/v1/admin/organizations/active",
+        headers: { cookie },
+        payload: { organizationId: orgTwoId, programId: programTwoId },
+      });
+      expect(switched.statusCode).toBe(200);
+      const newCookie = switched.cookies.find((c) => c.name === "loyaltyos_admin_session");
+
+      // Disable the now-active membership; the session should fall back to the
+      // default-org membership and report ORG_UNAVAILABLE instead of a bare 401.
+      await prisma.organizationMembership.update({
+        where: { id: second.id },
+        data: { status: "DISABLED" },
+      });
+
+      const me = await app.inject({
+        method: "GET",
+        url: "/api/v1/admin/me",
+        headers: { cookie: `${newCookie?.name}=${newCookie?.value}` },
+      });
+      expect(me.statusCode).toBe(200);
+      expect(me.json().data.organizationId).toBe(DEFAULT_ORG_ID);
+      expect(me.json().data.notice).toBe("ORG_UNAVAILABLE");
+    } finally {
+      await deleteTestAdmin(prisma, email);
+    }
+  });
+
+  it("returns 401 when no ACTIVE membership remains", async () => {
+    const email = `taa-no-membership-${suffix}@loyaltyos.dev`;
+    const { membership } = await createTestAdmin(prisma, {
+      email,
+      password: "pw-no-membership",
+      role: "OPERATOR",
+      programId: programAId,
+    });
+
+    try {
+      const cookie = await loginAs(email, "pw-no-membership");
+      await prisma.organizationMembership.update({
+        where: { id: membership.id },
+        data: { status: "DISABLED" },
+      });
+
+      const res = await app.inject({
+        method: "GET",
+        url: "/api/v1/admin/campaigns",
+        headers: { cookie },
+      });
+      expect(res.statusCode).toBe(401);
+    } finally {
+      await deleteTestAdmin(prisma, email);
+    }
+  });
+
+  it("sets PROGRAM_UNAVAILABLE when the persisted program moves out of scope", async () => {
+    const email = `taa-fallback-prog-${suffix}@loyaltyos.dev`;
+    const { membership } = await createTestAdmin(prisma, {
+      email,
+      password: "pw-fallback-prog",
+      role: "OPERATOR",
+      programId: programAId,
+    });
+
+    try {
+      // Widen to both programs, then pin the session to programBId.
+      await prisma.organizationMembership.update({
+        where: { id: membership.id },
+        data: { programIds: [programAId, programBId] },
+      });
+
+      const cookie = await loginAs(email, "pw-fallback-prog");
+      const switched = await app.inject({
+        method: "POST",
+        url: "/api/v1/admin/organizations/active",
+        headers: { cookie },
+        payload: { organizationId: DEFAULT_ORG_ID, programId: programBId },
+      });
+      expect(switched.statusCode).toBe(200);
+      const newCookie = switched.cookies.find((c) => c.name === "loyaltyos_admin_session");
+
+      // Narrow the membership so programBId is out of scope; the next request
+      // falls back to programAId and reports PROGRAM_UNAVAILABLE.
+      await prisma.organizationMembership.update({
+        where: { id: membership.id },
+        data: { programIds: [programAId] },
+      });
+
+      const me = await app.inject({
+        method: "GET",
+        url: "/api/v1/admin/me",
+        headers: { cookie: `${newCookie?.name}=${newCookie?.value}` },
+      });
+      expect(me.statusCode).toBe(200);
+      expect(me.json().data.programId).toBe(programAId);
+      expect(me.json().data.notice).toBe("PROGRAM_UNAVAILABLE");
+    } finally {
+      await deleteTestAdmin(prisma, email);
+    }
+  });
 });
 
 describe("a PAT cannot switch org/program", () => {
@@ -489,6 +648,37 @@ describe("a PAT cannot switch org/program", () => {
       });
       expect(res.statusCode).toBe(403);
       expect(res.json().error.code).toBe("FORBIDDEN");
+    } finally {
+      await deleteTestAdmin(prisma, email);
+    }
+  });
+
+  it("GET /admin/me returns only the PAT's org (no org list) and never falls back", async () => {
+    const email = `taa-pat-me-${suffix}@loyaltyos.dev`;
+    const { admin, membership } = await createTestAdmin(prisma, {
+      email,
+      password: "pw-pat-me",
+      role: "OPERATOR",
+      programId: programAId,
+    });
+
+    try {
+      const token = await mintPat(prisma, {
+        membershipId: membership.id,
+        adminUserId: admin.id,
+        role: "OPERATOR",
+      });
+      const me = await app.inject({
+        method: "GET",
+        url: "/api/v1/admin/me",
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(me.statusCode).toBe(200);
+      expect(me.json().data.organizationId).toBe(DEFAULT_ORG_ID);
+      // A PAT must not enumerate the admin's other memberships across the tenant
+      // boundary, and it does not fall back when its own membership is disabled.
+      expect(me.json().data.organizations).toEqual([]);
+      expect(me.json().data.notice).toBeNull();
     } finally {
       await deleteTestAdmin(prisma, email);
     }
@@ -523,6 +713,32 @@ describe("legacy mode (TENANCY_ADMIN_AUTH=legacy)", () => {
         payload: { organizationId: DEFAULT_ORG_ID },
       });
       expect(switchRes.statusCode).toBe(404);
+    } finally {
+      await deleteTestAdmin(prisma, email);
+    }
+  });
+
+  it("returns a null organization scope from /admin/me", async () => {
+    vi.stubEnv("TENANCY_ADMIN_AUTH", "legacy");
+    const email = `taa-legacy-me-${suffix}@loyaltyos.dev`;
+    await createTestAdmin(prisma, {
+      email,
+      password: "pw-legacy-me",
+      role: "OPERATOR",
+      programId: programAId,
+    });
+
+    try {
+      const cookie = await loginAs(email, "pw-legacy-me");
+      const me = await app.inject({
+        method: "GET",
+        url: "/api/v1/admin/me",
+        headers: { cookie },
+      });
+      expect(me.statusCode).toBe(200);
+      expect(me.json().data.organizationId).toBeNull();
+      expect(me.json().data.organizations).toEqual([]);
+      expect(me.json().data.notice).toBeNull();
     } finally {
       await deleteTestAdmin(prisma, email);
     }

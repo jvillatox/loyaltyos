@@ -19,11 +19,16 @@ export class LoyaltyOSClient {
   private readonly http: AxiosInstance;
 
   constructor(baseUrl: string, token: string) {
+    // Optional program selection: the operator pins every tool to a specific
+    // in-scope program via LOYALTYOS_PROGRAM_ID → X-Program-Id. The API validates
+    // it against the PAT's membership and 403s on an out-of-scope value.
+    const programId = process.env.LOYALTYOS_PROGRAM_ID;
     this.http = axios.create({
       baseURL: baseUrl,
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
+        ...(programId ? { "X-Program-Id": programId } : {}),
       },
       timeout: 15_000,
     });

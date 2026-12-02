@@ -43,10 +43,11 @@ beforeAll(() => {
 });
 
 describe("MCP tool ↔ API contract", () => {
-  it("registers exactly 23 tools including the analytics tools", () => {
-    expect(toolNames).toHaveLength(23);
+  it("registers exactly 24 tools including the analytics and scope tools", () => {
+    expect(toolNames).toHaveLength(24);
     expect(toolNames).toContain("analytics_dashboard");
     expect(toolNames).toContain("analytics_campaign");
+    expect(toolNames).toContain("organization_scope_get");
   });
 
   it("every tool is registered in the contract registry (and vice versa)", () => {
