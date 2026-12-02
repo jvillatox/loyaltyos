@@ -309,6 +309,14 @@
     "pointAdjustments": "Ajustes de puntos",
     "settings": "Configuración"
   },
+  "organization": {
+    "organizationLabel": "Organización",
+    "programLabel": "Programa",
+    "orgUnavailable": "Tu organización anterior ya no está disponible. Se te cambió a {{name}}.",
+    "programUnavailable": "El programa seleccionado ya no está disponible. Se te cambió a {{name}}.",
+    "switchError": "No se pudo cambiar la organización o el programa. Inténtalo de nuevo.",
+    "dismiss": "Cerrar"
+  },
   "apiKeys": {
     "description": "Claves para autenticar integraciones: una para el widget de tu sitio web y otra para tu servidor o sistema de ventas. La clave se muestra solo una vez al crearla o rotarla.",
     "loadFailed": "No se pudieron cargar las claves.",

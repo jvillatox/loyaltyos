@@ -8,6 +8,7 @@ import {
   assertUniqueAdminEmails,
   backfillTenancyUsers,
   DEFAULT_ORG_ID,
+  listMembershipPrograms,
   resolveDefaultProgramId,
   syncAdminUserToTenancy,
 } from "../lib/tenancy-users.js";
@@ -213,6 +214,80 @@ describe("resolveDefaultProgramId (whole-org membership)", () => {
       expect(resolved).toBe(prog);
     } finally {
       await prisma.program.deleteMany({ where: { id: prog } }).catch(() => {});
+      await prisma.organization.deleteMany({ where: { id: orgId } }).catch(() => {});
+    }
+  });
+});
+
+describe("listMembershipPrograms", () => {
+  it("returns every program for a whole-org membership, oldest first", async () => {
+    const orgId = `org_lmp_${suffix}`;
+    const oldProg = `prog_lmp_old_${suffix}`;
+    const newProg = `prog_lmp_new_${suffix}`;
+    await prisma.organization.create({ data: { id: orgId, name: `LMP ${suffix}` } });
+    await prisma.program.create({
+      data: {
+        id: oldProg,
+        name: `LMP Old ${suffix}`,
+        organizationId: orgId,
+        createdAt: new Date("2024-01-01T00:00:00Z"),
+      },
+    });
+    await prisma.program.create({
+      data: {
+        id: newProg,
+        name: `LMP New ${suffix}`,
+        organizationId: orgId,
+        createdAt: new Date("2025-01-01T00:00:00Z"),
+      },
+    });
+
+    try {
+      const programs = await listMembershipPrograms(prisma, {
+        organizationId: orgId,
+        programIds: [],
+      });
+      expect(programs.map((p) => p.id)).toEqual([oldProg, newProg]);
+    } finally {
+      await prisma.program
+        .deleteMany({ where: { id: { in: [oldProg, newProg] } } })
+        .catch(() => {});
+      await prisma.organization.deleteMany({ where: { id: orgId } }).catch(() => {});
+    }
+  });
+
+  it("returns only in-scope programs for an enumerated membership", async () => {
+    const orgId = `org_lmp_enum_${suffix}`;
+    const inScope = `prog_lmp_in_${suffix}`;
+    const outOfScope = `prog_lmp_out_${suffix}`;
+    await prisma.organization.create({ data: { id: orgId, name: `LMP Enum ${suffix}` } });
+    await prisma.program.create({
+      data: {
+        id: inScope,
+        name: `LMP In ${suffix}`,
+        organizationId: orgId,
+        createdAt: new Date("2024-01-01T00:00:00Z"),
+      },
+    });
+    await prisma.program.create({
+      data: {
+        id: outOfScope,
+        name: `LMP Out ${suffix}`,
+        organizationId: orgId,
+        createdAt: new Date("2025-01-01T00:00:00Z"),
+      },
+    });
+
+    try {
+      const programs = await listMembershipPrograms(prisma, {
+        organizationId: orgId,
+        programIds: [inScope],
+      });
+      expect(programs.map((p) => p.id)).toEqual([inScope]);
+    } finally {
+      await prisma.program
+        .deleteMany({ where: { id: { in: [inScope, outOfScope] } } })
+        .catch(() => {});
       await prisma.organization.deleteMany({ where: { id: orgId } }).catch(() => {});
     }
   });

@@ -1,4 +1,5 @@
 import { verifyPassword } from "@loyaltyos/core";
+import type { AdminRole } from "@prisma/client";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 
@@ -7,6 +8,7 @@ import { resolveAdminUserByEmail } from "../../lib/admin-user-bridge.js";
 import { adminAuthMode, adminLucia } from "../../lib/auth/admin-lucia.js";
 import { LoyaltyError } from "../../lib/errors.js";
 import {
+  listMembershipPrograms,
   resolveDefaultMembership,
   resolveDefaultProgramId,
   syncAdminUserToTenancy,
@@ -276,6 +278,32 @@ export function adminAuthRoutes(app: FastifyInstance, _opts: unknown, done: () =
       throw new LoyaltyError("NOT_FOUND", 404);
     }
 
+    // Organization scope is only meaningful for a `user`-mode session (non-PAT).
+    // Legacy mode has no orgs, and a PAT must not enumerate the admin's other
+    // memberships across the tenant boundary.
+    const mode = adminAuthMode();
+    let organizations: {
+      id: string;
+      name: string;
+      role: AdminRole;
+      programs: { id: string; name: string }[];
+    }[] = [];
+    if (mode === "user" && !request.patId) {
+      const memberships = await prisma.organizationMembership.findMany({
+        where: { userId, status: "ACTIVE" },
+        include: { organization: { select: { id: true, name: true } } },
+        orderBy: { createdAt: "asc" },
+      });
+      organizations = await Promise.all(
+        memberships.map(async (m) => ({
+          id: m.organizationId,
+          name: m.organization.name,
+          role: m.role,
+          programs: await listMembershipPrograms(prisma, m),
+        })),
+      );
+    }
+
     return reply.send({
       data: {
         id: request.adminId ?? user.id,
@@ -284,6 +312,9 @@ export function adminAuthRoutes(app: FastifyInstance, _opts: unknown, done: () =
         role: request.adminRole ?? "",
         locale: user.locale,
         programId: request.programId,
+        organizationId: mode === "user" ? request.organizationId : null,
+        organizations,
+        notice: mode === "user" ? request.tenancyNotice : null,
       },
     });
   });

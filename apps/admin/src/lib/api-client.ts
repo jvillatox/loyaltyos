@@ -4,6 +4,20 @@ interface RequestOptions extends Omit<RequestInit, "headers"> {
   headers?: Record<string, string>;
 }
 
+export interface AdminOrganizationProgram {
+  id: string;
+  name: string;
+}
+
+export interface AdminOrganization {
+  id: string;
+  name: string;
+  role: string;
+  programs: AdminOrganizationProgram[];
+}
+
+export type TenancyNotice = "ORG_UNAVAILABLE" | "PROGRAM_UNAVAILABLE" | null;
+
 export interface AdminUser {
   id: string;
   email: string;
@@ -11,6 +25,9 @@ export interface AdminUser {
   role: string;
   locale: string | null;
   programId: string;
+  organizationId?: string | null;
+  organizations?: AdminOrganization[];
+  notice?: TenancyNotice;
 }
 
 // Registered by the admin auth provider. Any 401 response clears the session
@@ -98,4 +115,17 @@ export async function adminLogout(): Promise<void> {
     method: "POST",
     credentials: "include",
   });
+}
+
+export async function adminSwitchOrganization(
+  organizationId: string,
+  programId?: string,
+): Promise<{ organizationId: string; programId: string | null }> {
+  return fetchApi<{ organizationId: string; programId: string | null }>(
+    "/admin/organizations/active",
+    {
+      method: "POST",
+      body: JSON.stringify({ organizationId, ...(programId ? { programId } : {}) }),
+    },
+  );
 }

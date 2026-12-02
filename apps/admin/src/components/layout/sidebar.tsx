@@ -36,6 +36,8 @@ import { useAdminAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 import type { PaginatedResponse } from "@/types";
 
+import { OrganizationSelector } from "./organization-selector";
+
 interface SidebarLink {
   to: string;
   label: string;
@@ -106,6 +108,7 @@ export function Sidebar(): JSX.Element {
       <div className="flex h-14 items-center border-b px-6">
         <span className="text-lg font-semibold">LoyaltyOS</span>
       </div>
+      <OrganizationSelector />
       <nav className="flex-1 space-y-1 p-4">
         {visibleLinks.map(({ to, label, icon: Icon, end, badge }) => (
           <NavLink

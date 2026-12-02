@@ -309,6 +309,14 @@
     "pointAdjustments": "Point adjustments",
     "settings": "Settings"
   },
+  "organization": {
+    "organizationLabel": "Organization",
+    "programLabel": "Program",
+    "orgUnavailable": "Your previous organization is no longer available. You have been switched to {{name}}.",
+    "programUnavailable": "The selected program is no longer available. You have been switched to {{name}}.",
+    "switchError": "Could not switch organization or program. Please try again.",
+    "dismiss": "Dismiss"
+  },
   "apiKeys": {
     "description": "Keys for authenticating integrations: one for the widget on your website and one for your server or sales system. A key is shown only once, on create or rotate.",
     "loadFailed": "Failed to load keys.",
