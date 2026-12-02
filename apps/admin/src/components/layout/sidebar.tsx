@@ -105,7 +105,7 @@ export function Sidebar(): JSX.Element {
 
   return (
     <aside className="fixed left-0 top-0 z-40 flex h-screen w-64 flex-col border-r bg-background">
-      <div className="flex h-14 items-center border-b px-6">
+      <div className="flex h-14 shrink-0 items-center border-b px-6">
         <span className="text-lg font-semibold">LoyaltyOS</span>
       </div>
       <OrganizationSelector />
@@ -134,7 +134,7 @@ export function Sidebar(): JSX.Element {
           </NavLink>
         ))}
       </nav>
-      <div className="border-t p-4 space-y-3">
+      <div className="shrink-0 border-t p-4 space-y-3">
         <div className="space-y-1">
           <label className="text-xs text-muted-foreground">{t("settings.language")}</label>
           <Select value={i18n.language} onValueChange={handleLocaleChange}>

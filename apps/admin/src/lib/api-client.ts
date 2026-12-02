@@ -39,6 +39,15 @@ export function setOnUnauthorized(handler: (() => void) | null): void {
   onUnauthorized = handler;
 }
 
+// Registered by the admin auth provider. A 409 TENANCY_SCOPE_CHANGED means the
+// session's persisted org/program became unavailable mid-flight; the provider
+// clears the cache, re-syncs /admin/me, and returns to the Dashboard.
+let onTenancyScopeChanged: (() => void) | null = null;
+
+export function setOnTenancyScopeChanged(handler: (() => void) | null): void {
+  onTenancyScopeChanged = handler;
+}
+
 export async function fetchApi<T>(path: string, options?: RequestOptions): Promise<T> {
   // Only declare a JSON content type when a body is present: Fastify 5 rejects
   // a bodyless request (e.g. DELETE) that claims `application/json`.
@@ -63,6 +72,8 @@ export async function fetchApi<T>(path: string, options?: RequestOptions): Promi
   if (!response.ok) {
     if (response.status === 401) {
       onUnauthorized?.();
+    } else if (response.status === 409 && body.error?.code === "TENANCY_SCOPE_CHANGED") {
+      onTenancyScopeChanged?.();
     }
     throw new Error(body.error?.message ?? `Request failed with status ${String(response.status)}`);
   }

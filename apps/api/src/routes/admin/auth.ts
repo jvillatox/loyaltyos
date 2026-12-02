@@ -269,6 +269,26 @@ export function adminAuthRoutes(app: FastifyInstance, _opts: unknown, done: () =
       throw new LoyaltyError("UNAUTHORIZED", 401);
     }
 
+    // When the auth plugin fell back to a different org/program for this request
+    // (the persisted active scope became unavailable), persist the new selection
+    // on the session now so the notice is shown once and subsequent requests work
+    // without it. Only a cookie session can be rotated; a PAT has no notice.
+    if (request.tenancyNotice && !request.patId) {
+      const cookieHeader = request.headers.cookie;
+      if (cookieHeader) {
+        const sessionId = adminLucia.readSessionCookie(cookieHeader);
+        if (sessionId) {
+          await adminLucia.invalidateSession(sessionId);
+        }
+      }
+      const session = await adminLucia.createSession(userId, {
+        activeOrganizationId: request.organizationId,
+        activeProgramId: request.programId || null,
+      });
+      const cookie = adminLucia.createSessionCookie(session.id);
+      void reply.header("Set-Cookie", cookie.serialize());
+    }
+
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, email: true, name: true, locale: true },

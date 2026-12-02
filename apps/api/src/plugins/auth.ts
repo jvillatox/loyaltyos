@@ -176,6 +176,13 @@ async function authPluginImpl(app: FastifyInstance): Promise<void> {
                 throw new LoyaltyError("UNAUTHORIZED", 401);
               }
 
+              // Only GET /admin/me reconciles an unavailable active org/program
+              // (fallback + session persistence + notice). Every other request
+              // fails fast with 409 TENANCY_SCOPE_CHANGED so a stale panel never
+              // mixes cached old-org data with new-org data, nor writes into the
+              // wrong org.
+              const isAdminMe = request.method === "GET" && path === "/api/v1/admin/me";
+
               const activeOrgId = session.activeOrganizationId ?? null;
               let notice: "ORG_UNAVAILABLE" | "PROGRAM_UNAVAILABLE" | null = null;
 
@@ -190,11 +197,23 @@ async function authPluginImpl(app: FastifyInstance): Promise<void> {
                   membership = activeMembership;
                 } else {
                   // The persisted active org is gone (deleted or disabled). Fall
-                  // back to another ACTIVE membership instead of a bare 401; the
-                  // panel explains the switch via the notice.
-                  const fallback = await resolveDefaultMembership(prisma, { id: user.id, email });
-                  if (fallback) notice = "ORG_UNAVAILABLE";
-                  membership = fallback;
+                  // back to another ACTIVE membership only for /admin/me (which
+                  // persists the new selection and reports the switch); every
+                  // other request 409s, and a bare 401 remains only when no
+                  // ACTIVE membership is left at all.
+                  const fallback = await resolveDefaultMembership(prisma, {
+                    id: user.id,
+                    email,
+                  });
+                  if (!fallback) {
+                    throw new LoyaltyError("UNAUTHORIZED", 401);
+                  }
+                  if (isAdminMe) {
+                    notice = "ORG_UNAVAILABLE";
+                    membership = fallback;
+                  } else {
+                    throw new LoyaltyError("TENANCY_SCOPE_CHANGED", 409);
+                  }
                 }
               } else {
                 membership = await resolveDefaultMembership(prisma, { id: user.id, email });
@@ -205,17 +224,35 @@ async function authPluginImpl(app: FastifyInstance): Promise<void> {
 
               const adminUser = await resolveAdminUserByEmail(prisma, email);
               const sessionProgramId = session.activeProgramId ?? null;
-              const programId = await resolveSessionProgramId(
-                membership,
-                sessionProgramId,
-                request.headers["x-program-id"] as string | undefined,
-                adminUser?.programId ?? null,
-              );
-              // The persisted program is out of scope (moved org or narrowed
-              // membership), so a fallback program was chosen. Keep an org-level
-              // notice when present — the org change is the headline.
-              if (sessionProgramId && programId !== sessionProgramId) {
-                notice = notice ?? "PROGRAM_UNAVAILABLE";
+              const headerProgramId = request.headers["x-program-id"] as string | undefined;
+
+              let programId: string | null;
+              if (headerProgramId) {
+                if (!(await validateProgramInMembership(prisma, membership, headerProgramId))) {
+                  throw new LoyaltyError("FORBIDDEN", 403);
+                }
+                programId = headerProgramId;
+              } else if (sessionProgramId) {
+                if (await validateProgramInMembership(prisma, membership, sessionProgramId)) {
+                  programId = sessionProgramId;
+                } else if (!isAdminMe) {
+                  // The persisted program is out of scope (moved org or narrowed
+                  // membership); only /admin/me reconciles.
+                  throw new LoyaltyError("TENANCY_SCOPE_CHANGED", 409);
+                } else {
+                  programId = await resolveDefaultProgramId(
+                    prisma,
+                    membership,
+                    adminUser?.programId ?? null,
+                  );
+                  notice = notice ?? "PROGRAM_UNAVAILABLE";
+                }
+              } else {
+                programId = await resolveDefaultProgramId(
+                  prisma,
+                  membership,
+                  adminUser?.programId ?? null,
+                );
               }
 
               request.userId = user.id;
