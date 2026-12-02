@@ -60,15 +60,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   organization has more than one in-scope program; a single-org/single-program
   admin sees no change. Switching rotates the session via the existing
   `POST /admin/organizations/active` and clears the entire panel cache (react-query
-  - mutation cache) so data from the previous organization is never shown.
-    `GET /admin/me` now returns `organizationId`, `organizations` (name + role +
-    in-scope programs), and a `notice` field, and the auth plugin falls back to
-    another active membership when the persisted active organization becomes
-    unavailable (`ORG_UNAVAILABLE`) or the selected program moves out of scope
-    (`PROGRAM_UNAVAILABLE`) — surfaced as a dismissible banner instead of a raw 401.
-    The MCP server adds a read-only `organization_scope_get` tool and an optional
-    `LOYALTYOS_PROGRAM_ID` env var that pins every tool to a program via the
-    `X-Program-Id` header (out-of-scope values are rejected with `FORBIDDEN`).
+  and mutation cache) so data from the previous organization is never shown.
+  `GET /admin/me` now returns `organizationId`, `organizations` (name + role +
+  in-scope programs), and a `notice` field, and the auth plugin falls back to
+  another active membership when the persisted active organization becomes
+  unavailable (`ORG_UNAVAILABLE`) or the selected program moves out of scope
+  (`PROGRAM_UNAVAILABLE`) — surfaced as a dismissible banner instead of a raw 401.
+  The MCP server adds a read-only `organization_scope_get` tool and an optional
+  `LOYALTYOS_PROGRAM_ID` env var that pins every tool to a program via the
+  `X-Program-Id` header (out-of-scope values are rejected with `FORBIDDEN`).
 
 ### Changed
 
