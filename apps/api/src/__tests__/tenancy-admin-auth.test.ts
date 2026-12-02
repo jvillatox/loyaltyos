@@ -681,7 +681,7 @@ describe("unavailable active org 409s non-/admin/me requests", () => {
     }
   });
 
-  it("GET /admin/me falls back, persists it, and the next request works without notice", async () => {
+  it("GET /admin/me falls back, updates the session in place, and the same cookie works", async () => {
     const email = `taa-me-persist-${suffix}@loyaltyos.dev`;
     const { user } = await createTestAdmin(prisma, {
       email,
@@ -710,6 +710,7 @@ describe("unavailable active org 409s non-/admin/me requests", () => {
       });
       expect(switched.statusCode).toBe(200);
       const newCookie = switched.cookies.find((c) => c.name === "loyaltyos_admin_session");
+      const cookieHeader = `${newCookie?.name}=${newCookie?.value}`;
 
       await prisma.organizationMembership.update({
         where: { id: second.id },
@@ -719,19 +720,22 @@ describe("unavailable active org 409s non-/admin/me requests", () => {
       const me = await app.inject({
         method: "GET",
         url: "/api/v1/admin/me",
-        headers: { cookie: `${newCookie?.name}=${newCookie?.value}` },
+        headers: { cookie: cookieHeader },
       });
       expect(me.statusCode).toBe(200);
       expect(me.json().data.organizationId).toBe(DEFAULT_ORG_ID);
       expect(me.json().data.notice).toBe("ORG_UNAVAILABLE");
+      // The fallback must NOT rotate the session: no new Set-Cookie, so another
+      // open tab keeps its (still-valid) cookie.
       const rotatedCookie = me.cookies.find((c) => c.name === "loyaltyos_admin_session");
-      expect(rotatedCookie).toBeDefined();
+      expect(rotatedCookie).toBeUndefined();
 
-      // The rotated session resolves cleanly: no notice, and a normal request works.
+      // The same cookie now resolves the fallback org cleanly: no notice, and a
+      // normal request works.
       const meAgain = await app.inject({
         method: "GET",
         url: "/api/v1/admin/me",
-        headers: { cookie: `${rotatedCookie?.name}=${rotatedCookie?.value}` },
+        headers: { cookie: cookieHeader },
       });
       expect(meAgain.statusCode).toBe(200);
       expect(meAgain.json().data.organizationId).toBe(DEFAULT_ORG_ID);
@@ -740,9 +744,70 @@ describe("unavailable active org 409s non-/admin/me requests", () => {
       const campaigns = await app.inject({
         method: "GET",
         url: "/api/v1/admin/campaigns",
-        headers: { cookie: `${rotatedCookie?.name}=${rotatedCookie?.value}` },
+        headers: { cookie: cookieHeader },
       });
       expect(campaigns.statusCode).toBe(200);
+    } finally {
+      await deleteTestAdmin(prisma, email);
+    }
+  });
+
+  it("two concurrent GET /admin/me with the same cookie both 200 without a new cookie", async () => {
+    const email = `taa-me-concurrent-${suffix}@loyaltyos.dev`;
+    const { user } = await createTestAdmin(prisma, {
+      email,
+      password: "pw-me-concurrent",
+      role: "OPERATOR",
+      programId: programAId,
+    });
+
+    try {
+      const second = await prisma.organizationMembership.create({
+        data: {
+          userId: user.id,
+          organizationId: orgTwoId,
+          role: "OPERATOR",
+          programIds: [programTwoId],
+          status: "ACTIVE",
+        },
+      });
+
+      const cookie = await loginAs(email, "pw-me-concurrent");
+      const switched = await app.inject({
+        method: "POST",
+        url: "/api/v1/admin/organizations/active",
+        headers: { cookie },
+        payload: { organizationId: orgTwoId, programId: programTwoId },
+      });
+      expect(switched.statusCode).toBe(200);
+      const newCookie = switched.cookies.find((c) => c.name === "loyaltyos_admin_session");
+      const cookieHeader = `${newCookie?.name}=${newCookie?.value}`;
+
+      await prisma.organizationMembership.update({
+        where: { id: second.id },
+        data: { status: "DISABLED" },
+      });
+
+      // The fallback is deterministic, so two simultaneous /admin/me requests
+      // update the same session row to the same values: both succeed, neither
+      // issues a fresh cookie, and the session ends up on the fallback org.
+      const [me1, me2] = await Promise.all([
+        app.inject({ method: "GET", url: "/api/v1/admin/me", headers: { cookie: cookieHeader } }),
+        app.inject({ method: "GET", url: "/api/v1/admin/me", headers: { cookie: cookieHeader } }),
+      ]);
+      expect(me1.statusCode).toBe(200);
+      expect(me2.statusCode).toBe(200);
+      expect(me1.json().data.organizationId).toBe(DEFAULT_ORG_ID);
+      expect(me2.json().data.organizationId).toBe(DEFAULT_ORG_ID);
+      expect(me1.json().data.notice).toBe("ORG_UNAVAILABLE");
+      expect(me2.json().data.notice).toBe("ORG_UNAVAILABLE");
+      expect(me1.cookies.find((c) => c.name === "loyaltyos_admin_session")).toBeUndefined();
+      expect(me2.cookies.find((c) => c.name === "loyaltyos_admin_session")).toBeUndefined();
+
+      // The session row persists the fallback org without being rotated.
+      const sessionId = newCookie?.value;
+      const session = await prisma.adminSession.findUnique({ where: { id: sessionId } });
+      expect(session?.activeOrganizationId).toBe(DEFAULT_ORG_ID);
     } finally {
       await deleteTestAdmin(prisma, email);
     }

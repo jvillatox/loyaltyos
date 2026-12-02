@@ -271,22 +271,24 @@ export function adminAuthRoutes(app: FastifyInstance, _opts: unknown, done: () =
 
     // When the auth plugin fell back to a different org/program for this request
     // (the persisted active scope became unavailable), persist the new selection
-    // on the session now so the notice is shown once and subsequent requests work
-    // without it. Only a cookie session can be rotated; a PAT has no notice.
+    // on the existing session record — in place, without rotating (invalidating)
+    // it — so another open tab keeps its cookie valid and the deterministic
+    // fallback lands on the same row. Only a cookie session carries scope; a PAT
+    // has no notice.
     if (request.tenancyNotice && !request.patId) {
       const cookieHeader = request.headers.cookie;
       if (cookieHeader) {
         const sessionId = adminLucia.readSessionCookie(cookieHeader);
         if (sessionId) {
-          await adminLucia.invalidateSession(sessionId);
+          await prisma.adminSession.update({
+            where: { id: sessionId },
+            data: {
+              activeOrganizationId: request.organizationId,
+              activeProgramId: request.programId || null,
+            },
+          });
         }
       }
-      const session = await adminLucia.createSession(userId, {
-        activeOrganizationId: request.organizationId,
-        activeProgramId: request.programId || null,
-      });
-      const cookie = adminLucia.createSessionCookie(session.id);
-      void reply.header("Set-Cookie", cookie.serialize());
     }
 
     const user = await prisma.user.findUnique({
