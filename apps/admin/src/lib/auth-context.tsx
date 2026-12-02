@@ -42,6 +42,10 @@ export function AdminAuthProvider({ children }: { children: ReactNode }): JSX.El
   // Mirrors `admin` for synchronous comparisons inside callbacks (avoids stale
   // closures when reconciling a /admin/me result against the previous scope).
   const adminRef = useRef<AdminUser | null>(null);
+  // Guards the tenancy reconciliation so concurrent 409s (several panel queries
+  // fail at once) trigger a single session rotation instead of racing each other
+  // into a 401 (the second /admin/me would reuse the already-invalidated cookie).
+  const reconcilingRef = useRef(false);
 
   // Apply a /admin/me result. If the org or program changed since the last known
   // state (e.g. the active one became unavailable and the API fell back), clear
@@ -96,9 +100,15 @@ export function AdminAuthProvider({ children }: { children: ReactNode }): JSX.El
   // return to the Dashboard so no stale org data is shown or written.
   useEffect(() => {
     setOnTenancyScopeChanged(() => {
+      if (reconcilingRef.current) return;
+      reconcilingRef.current = true;
       queryClient.clear();
       queryClient.getMutationCache().clear();
-      void fetchAdminMe().then(applyAdmin);
+      void fetchAdminMe()
+        .then(applyAdmin)
+        .finally(() => {
+          reconcilingRef.current = false;
+        });
       navigate("/", { replace: true });
     });
     return () => {
