@@ -7,11 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.10.0] - 2026-12-03
+## [1.10.0] - (publication date)
 
 ### Added
 
-- **Database role separation for row-level security (M1 groundwork).** A new
+- **Database role separation for row-level security.** A new
   idempotent provisioning script (`apps/api/src/tenancy-provision.ts`) creates the
   least-privileged `loyaltyos_app` runtime role (`NOSUPERUSER NOBYPASSRLS`), grants
   it DML on existing tables, and installs `ALTER DEFAULT PRIVILEGES` so tables
@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tenancy:backfill-users` script backfills the `default` organization and one
   `User` + membership per `AdminUser`.
 
-- **API key management (SERVER/CLIENT).** New `GET /admin/api-keys`,
+- **API key management (SERVER/CLIENT) (#99).** New `GET /admin/api-keys`,
   `POST /admin/api-keys`, `POST /admin/api-keys/:id/rotate`, and
   `DELETE /admin/api-keys/:id` endpoints — plus an `api-key` CLI and an admin panel
   page — create, list, rotate, and revoke API keys scoped to the active program.
@@ -43,12 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in place with an optional grace window (`previousKeyHash` +
   `previousKeyExpiresAt`, 24 h by default, 7 days max) so the previous key keeps
   working while integrations switch over; revoking invalidates both keys at once.
-  SERVER keys are SUPER*ADMIN-only (create/rotate/revoke) while CLIENT keys are
+  SERVER keys are `SUPER_ADMIN`-only (create/rotate/revoke) while CLIENT keys are
   OPERATOR+; a past `expiresAt` is rejected at create (400) and rotating a revoked
   key is rejected (409) without minting a secret. The admin panel flags legacy keys
-  (those not starting with `loak*`) for rotation.
+  (those not starting with `loak_`) for rotation.
 
-- **Organization-scoped background sweeps (PR 11).** Two new SECURITY DEFINER
+- **Organization-scoped background sweeps (#102).** Two new SECURITY DEFINER
   resolvers — `app_org_for_notification(text)` and
   `app_org_for_giftcard_batch(text)` — map a tenant row back to its owning
   organization, so jobs enqueued before this change (whose payload carried no
@@ -57,24 +57,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sweep failures.
 
 - **Organization & program selector in the admin panel + MCP scope inspection
-  (PR 12).** The admin panel now renders an organization selector and a program
+  (#103).** The admin panel now renders an organization selector and a program
   selector when an admin has more than one active membership or the active
   organization has more than one in-scope program; a single-org/single-program
   admin sees no change. Switching rotates the session via the existing
   `POST /admin/organizations/active` and clears the entire panel cache (react-query
   and mutation cache) so data from the previous organization is never shown.
   `GET /admin/me` now returns `organizationId`, `organizations` (name + role +
-  in-scope programs), and a `notice` field, and the auth plugin falls back to
-  another active membership when the persisted active organization becomes
-  unavailable (`ORG_UNAVAILABLE`) or the selected program moves out of scope
-  (`PROGRAM_UNAVAILABLE`) — surfaced as a dismissible banner instead of a raw 401.
+  in-scope programs), and a `notice` field. When the persisted active organization
+  becomes unavailable or the selected program moves out of scope, only
+  `GET /admin/me` reconciles: it falls back to another active membership, persists
+  the fallback on the same session without rotating it, and returns a `notice`
+  (`ORG_UNAVAILABLE` / `PROGRAM_UNAVAILABLE`) — surfaced as a dismissible banner.
+  Every other request with an unavailable org/program fails fast with a 409
+  `TENANCY_SCOPE_CHANGED` without executing, and the panel clears its cache on
+  that 409.
   The MCP server adds a read-only `organization_scope_get` tool and an optional
   `LOYALTYOS_PROGRAM_ID` env var that pins every tool to a program via the
   `X-Program-Id` header (out-of-scope values are rejected with `FORBIDDEN`).
 
 ### Changed
 
-- **Background sweeps and jobs are now organization-scoped.** The points expiry and
+- **Background sweeps and jobs are now organization-scoped (#102).** The points expiry and
   settlement sweeps, expiry reminders, gift-card expiration and outstanding-balance
   refresh, pending point-adjustment expiry, the active-members gauge, and the
   notification/gift-card workers enumerate organizations via
@@ -83,21 +87,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   jobs now carry `organizationId` in their payload. The `coalition:reencrypt`
   script runs as the owner role and refuses to run when it cannot read every
   organization's `CoalitionConfig`. The `TENANCY_RLS=enforce` gate is split into
-  `WORKER_SWEEPS_ORG_SCOPED` (satisfied by this PR) and `ENFORCE_BENCHMARK_PASSED`
-  (flipped by the PR 14 benchmark), and the boot error names exactly which
+  `WORKER_SWEEPS_ORG_SCOPED` (satisfied by #102) and `ENFORCE_BENCHMARK_PASSED`
+  (flipped by a future benchmark PR), and the boot error names exactly which
   condition is missing.
 
-- **Admin auth now reads the tenancy identity root.** `POST /admin/login`
+- **Admin auth now reads the tenancy identity root (#95).** `POST /admin/login`
   authenticates against `User.passwordHash` (not the `AdminUser` mirror); the role
   and program scope come from the active `OrganizationMembership`; and sessions are
   minted against `User`. `AdminUser` becomes a reverse mirror kept in sync for a
-  2-release rollback window. New `GET /admin/organizations` and `POST
-/admin/organizations/active` endpoints let a multi-membership admin list and
-  switch org/program, with the selection persisted on the session (rotated on
+  2-release rollback window. New `GET /admin/organizations` and
+  `POST /admin/organizations/active` endpoints let a multi-membership admin list
+  and switch org/program, with the selection persisted on the session (rotated on
   switch). `TENANCY_ADMIN_AUTH` selects the flow: `user` (default) or `legacy`
   (the previous `AdminUser`-backed behavior, where the org endpoints return 404).
 
-- **Personal access tokens are now bound to the tenancy membership.** PATs resolve
+- **Personal access tokens are now bound to the tenancy membership (#96).** PATs resolve
   `PersonalAccessToken.membershipId → OrganizationMembership` instead of
   `adminUserId → AdminUser` by email. The effective role is
   `min(token.role, membership.role)` read fresh on every request (deactivating or
@@ -106,25 +110,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   switch org or touch a program outside its membership. The legacy `adminUserId`
   column is retained nullable (`ON DELETE SET NULL`) so the same token keeps
   working under `TENANCY_ADMIN_AUTH=legacy`; it is scheduled for removal in a
-  later contract PR. `AuditLog` gains a plain-text `patId` column (no foreign key)
+  future release. `AuditLog` gains a plain-text `patId` column (no foreign key)
   so history survives a cascaded token delete.
 
-- **API keys are now stored hashed.** `ApiKey.key` (plaintext) is replaced by
-  `keyHash` (SHA-256) + `prefix` (at most one quarter of the key, capped at 8
-  characters); the auth plugin looks up by hash, the rate limiter keys on the hash,
-  and the plaintext column is dropped in this same PR (the security goal). The seed
-  still creates the development `dev-key` and prints it once; production
-  deployments create SERVER/CLIENT keys with the API-key management added in this
-  release (admin panel, API, or the `admin:apikey:*` CLI), since the `dev-key` is
-  blocked by the production boot guard.
+- **API keys are now stored hashed (#98).** `ApiKey.key` (plaintext) is replaced
+  by `keyHash` (SHA-256) plus `prefix` (at most one quarter of the key, capped at
+  8 characters); the auth plugin looks up by hash, the rate limiter keys on the
+  hash, and the plaintext column is dropped in #98 (the security goal). The seed
+  still creates the development `dev-key` and prints it once. Production
+  deployments create SERVER/CLIENT keys through the API-key management added in
+  #99 (admin panel or API); the `admin:apikey:*` CLI is a source-checkout
+  alternative only (#106), and the `dev-key` is blocked by the production boot
+  guard.
 
-- **Fastify 4 → 5 and @fastify/helmet 11 → 13 (helmet 7 → 8).** The API and the
+- **Fastify 4 → 5 and @fastify/helmet 11 → 13 (helmet 7 → 8) (#100).** The API and the
   telemetry package are upgraded to Fastify 5, `@fastify/cors` 11,
   `@fastify/helmet` 13, `@fastify/rate-limit` 11, `@fastify/swagger` 9, and
   `@fastify/swagger-ui` 6. Security headers, session cookies, CORS, rate limiting,
   and error responses were verified byte-identical before/after (reference tests
-  pinned to Fastify 4 in the preceding commit). helmet 8 reorders the CSP
+  pinned to Fastify 4). helmet 8 reorders the CSP
   directives; the set and values are identical (verified by test).
+
+### Security
+
+- **API keys are stored hashed, not in plaintext.** `ApiKey.key` is replaced by
+  `keyHash` (SHA-256) plus `prefix`, and the plaintext column is dropped; the auth
+  plugin and rate limiter key on the hash.
+- **Personal access tokens are bound to their membership.** The effective role is
+  `min(token.role, membership.role)` read fresh per request, and the program scope
+  is limited to the membership — a demoted or deactivated membership blocks the
+  very next request.
+- **SERVER API keys are `SUPER_ADMIN`-only.** Creating, rotating, or revoking a
+  SERVER key requires the `apiKeys.server.write` permission (SUPER_ADMIN role).
 
 ### Upgrade notes
 
@@ -138,7 +155,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 2. **No action required yet.** `TENANCY_RLS` defaults to `off`, and the provision
    script no-ops when `LOYALTYOS_APP_DB_PASSWORD` is unset, so existing
    single-role deployments keep working unchanged.
-3. **When the role split is activated** (a future M1 release), set
+3. **When the role split is activated** (a future release), set
    `LOYALTYOS_APP_DB_PASSWORD`, point `DATABASE_URL` at `loyaltyos_app`, keep
    `MIGRATION_DATABASE_URL` on the owner, and move `TENANCY_RLS` from `off`
    through `audit` to `enforce`.
@@ -154,25 +171,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    `AdminUser.programId` (falling back to the oldest membership), so existing
    tokens keep working without re-issue. A token whose owner has no membership at
    all is dropped (it could no longer authenticate). `adminUserId` stays as a
-   nullable legacy bridge and will be removed in a later contract PR.
+   nullable legacy bridge and will be removed in a future release.
 6. **API keys are re-hashed in place without being invalidated.** The
    `hash_api_keys` migration rewrites each `ApiKey` row into `keyHash` (SHA-256)
-   - `prefix` (at most one quarter of the key, capped at 8 characters), then drops
-     the plaintext `key` column. Existing SERVER and CLIENT keys keep working
-     unchanged. **Rolling back to a version before this PR requires restoring the
-     `ApiKey.key` column from a backup.** API-key management (create/list/rotate/
-     revoke) ships in this release (#97); replace any hand-created short or
-     predictable keys with system-generated keys via the new admin panel, API, or
-     CLI. In production the development seed key (`dev-key`) is blocked by the
-     boot guard, so create the first SERVER key with the CLI
-     (`pnpm --filter @loyaltyos/api admin:apikey:create --program <id> --name
-"<name>" --scope SERVER`); the plaintext key is printed once.
+   plus `prefix` (at most one quarter of the key, capped at 8 characters), then
+   drops the plaintext `key` column. Existing SERVER and CLIENT keys keep working
+   unchanged. **Rolling back to a version before #98 requires restoring the
+   `ApiKey.key` column from a backup.** API-key management (create/list/rotate/
+   revoke) ships in this release (#99); replace any hand-created short or
+   predictable keys with system-generated keys. In production the development seed
+   key (`dev-key`) is blocked by the boot guard, so create the first SERVER key in
+   the admin panel ("Claves de API", as `SUPER_ADMIN`) — or, from a source checkout
+   pointed at the database, with:
+
+   ```sh
+   pnpm --filter @loyaltyos/api admin:apikey:create --program <id> --name "<name>" --scope SERVER
+   ```
+
+   The plaintext key is printed once. The CLI is not available inside the Docker
+   image (see #106).
+
 7. **The admin panel selector is additive — no migration or config required.** It
    only appears for multi-org/multi-program admins; a single-org/single-program
    install is unchanged. MCP operators may optionally set `LOYALTYOS_PROGRAM_ID`
    to pin every tool to one program; leave it unset to use the token's default
    program. See `docs/tenancy-operators.md` for the RLS modes, the
    `TENANCY_ADMIN_AUTH=legacy` rollback path, and the backfill commands.
+8. **Source installs now require Node.js 20+.** Fastify 5 drops support for older
+   Node versions. The Docker images already ship a supported Node, so only source
+   installs are affected.
+9. **API behavior changes.** A request whose active organization or program has
+   become unavailable now fails fast with a 409 `TENANCY_SCOPE_CHANGED` (only
+   `GET /admin/me` reconciles: it falls back and persists the new scope without
+   rotating the session). `GET /admin/tokens` is now organization-scoped: it lists
+   only the active organization's tokens, and a `SUPER_ADMIN` sees the whole
+   organization's tokens rather than just those of one program.
 
 ## [1.9.3] - 2026-11-26
 
