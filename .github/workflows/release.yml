@@ -44,6 +44,7 @@ jobs:
       # provisioning run as the owner (superuser).
       DATABASE_URL: postgresql://loyaltyos_app:loyaltyos_app@localhost:5432/loyaltyos_test
       MIGRATION_DATABASE_URL: postgresql://loyaltyos:loyaltyos@localhost:5432/loyaltyos_test
+      TEST_DATABASE_URL: postgresql://loyaltyos:loyaltyos@localhost:5432/loyaltyos_test
       LOYALTYOS_APP_DB_PASSWORD: loyaltyos_app
       REDIS_URL: redis://localhost:6379
       JWT_SECRET: test-jwt-secret-for-ci-at-least-32-chars
@@ -81,6 +82,7 @@ jobs:
         run: |
           echo "DATABASE_URL=$DATABASE_URL" > apps/api/.env
           echo "MIGRATION_DATABASE_URL=$MIGRATION_DATABASE_URL" >> apps/api/.env
+          echo "TEST_DATABASE_URL=$TEST_DATABASE_URL" >> apps/api/.env
           echo "LOYALTYOS_APP_DB_PASSWORD=$LOYALTYOS_APP_DB_PASSWORD" >> apps/api/.env
           echo "REDIS_URL=$REDIS_URL" >> apps/api/.env
           echo "--- apps/api/.env written ($(wc -c < apps/api/.env) bytes) ---"
