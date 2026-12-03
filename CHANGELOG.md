@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-03
+
 ### Added
 
 - **Database role separation for row-level security (M1 groundwork).** A new
@@ -82,7 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   script runs as the owner role and refuses to run when it cannot read every
   organization's `CoalitionConfig`. The `TENANCY_RLS=enforce` gate is split into
   `WORKER_SWEEPS_ORG_SCOPED` (satisfied by this PR) and `ENFORCE_BENCHMARK_PASSED`
-  (flipped by the PR 13 benchmark), and the boot error names exactly which
+  (flipped by the PR 14 benchmark), and the boot error names exactly which
   condition is missing.
 
 - **Admin auth now reads the tenancy identity root.** `POST /admin/login`
@@ -111,9 +113,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `keyHash` (SHA-256) + `prefix` (at most one quarter of the key, capped at 8
   characters); the auth plugin looks up by hash, the rate limiter keys on the hash,
   and the plaintext column is dropped in this same PR (the security goal). The seed
-  still creates the development `dev-key` and prints it once. There is still no
-  supported way to create SERVER/CLIENT keys for production — only the seed creates
-  one — which lands in the next PR (#97).
+  still creates the development `dev-key` and prints it once; production
+  deployments create SERVER/CLIENT keys with the API-key management added in this
+  release (admin panel, API, or the `admin:apikey:*` CLI), since the `dev-key` is
+  blocked by the production boot guard.
 
 - **Fastify 4 → 5 and @fastify/helmet 11 → 13 (helmet 7 → 8).** The API and the
   telemetry package are upgraded to Fastify 5, `@fastify/cors` 11,
@@ -160,7 +163,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
      `ApiKey.key` column from a backup.** API-key management (create/list/rotate/
      revoke) ships in this release (#97); replace any hand-created short or
      predictable keys with system-generated keys via the new admin panel, API, or
-     CLI.
+     CLI. In production the development seed key (`dev-key`) is blocked by the
+     boot guard, so create the first SERVER key with the CLI
+     (`pnpm --filter @loyaltyos/api admin:apikey:create --program <id> --name
+"<name>" --scope SERVER`); the plaintext key is printed once.
 7. **The admin panel selector is additive — no migration or config required.** It
    only appears for multi-org/multi-program admins; a single-org/single-program
    install is unchanged. MCP operators may optionally set `LOYALTYOS_PROGRAM_ID`
@@ -994,3 +1000,4 @@ Upgrading from v1.0.x? Apply the v1.1.0 upgrade notes first (security release, G
 [1.9.1]: https://github.com/jvillatox/loyaltyos/compare/v1.9.0...v1.9.1
 [1.9.2]: https://github.com/jvillatox/loyaltyos/compare/v1.9.1...v1.9.2
 [1.9.3]: https://github.com/jvillatox/loyaltyos/compare/v1.9.2...v1.9.3
+[1.10.0]: https://github.com/jvillatox/loyaltyos/compare/v1.9.3...v1.10.0
