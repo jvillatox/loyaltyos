@@ -15,12 +15,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   datasource URL now comes from `prisma.config.ts` (`url`/`binaryTargets` are gone
   from `schema.prisma`). No user-facing behavior change.
 
+- **Prisma 5 pool and SSL semantics preserved through the driver adapter.** The
+  connection string is decomposed into a full `pg.Pool` config so existing URLs
+  keep working exactly as before: `connection_limit` → pool `max` (default
+  `num_cpus * 2 + 1`), `pool_timeout` → `connectionTimeoutMillis` (default 10 s,
+  `0` disables the wait), a 10 s idle timeout, and `sslmode` interpreted with
+  libpq semantics (`require`/`prefer` = SSL without certificate verification, for
+  RDS/Cloud SQL); use `sslmode=verify-full` or `sslaccept=strict` for full
+  certificate verification.
+
 ### Upgrade notes
 
 1. **Operators must rebuild the image.** The generated client is no longer
    committed; the Docker image build runs `prisma generate` into
    `packages/db/src/generated` (gitignored) before bundling, so a source-checkout
    build must run `pnpm db:generate` before `pnpm build`/typecheck/test.
+
+2. **Pool and SSL stay configured through the URL.** The same `connection_limit`,
+   `pool_timeout`, and `sslmode`/`sslaccept` query parameters that Prisma 5 read
+   now drive the `pg` pool with the same defaults (size `num_cpus * 2 + 1`, 10 s
+   acquire timeout, 10 s idle timeout). `sslmode=require` keeps its libpq meaning
+   (encrypt without verifying the certificate) so RDS/Cloud SQL connections are
+   unaffected; set `sslmode=verify-full` or `sslaccept=strict` to require full
+   certificate verification.
 
 ## [1.10.0] - 2026-12-03
 

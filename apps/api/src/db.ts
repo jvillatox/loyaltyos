@@ -1,35 +1,12 @@
 import type { PrismaClient } from "@loyaltyos/db";
-import { createPrismaClient } from "@loyaltyos/db";
+import { createPrismaClient, loadDotEnv } from "@loyaltyos/db";
 import { createTenantPrismaClient, resolveTenantRlsMode } from "@loyaltyos/tenancy";
-import { readFileSync } from "fs";
-import { resolve } from "path";
 
 import { getBusinessMetrics } from "./lib/business-metrics.js";
 
-// Vitest's Vite SSR transform replaces process.env.DATABASE_URL with the
-// value from loaded .env files at compile time, which can be undefined in CI
-// even when a CI env var or .env file sets it. Manually parse any .env file
-// to ensure DATABASE_URL is always available for the Prisma query engine.
-export function loadDotEnv() {
-  const candidates = [resolve(".env"), resolve("apps/api/.env")];
-  for (const path of candidates) {
-    try {
-      const content = readFileSync(path, "utf-8");
-      for (const line of content.split("\n")) {
-        const eq = line.indexOf("=");
-        if (eq > 0 && !line.startsWith("#")) {
-          const key = line.slice(0, eq).trim();
-          const value = line.slice(eq + 1).trim();
-          if (key && value && !process.env[key]) {
-            process.env[key] = value;
-          }
-        }
-      }
-    } catch {
-      // file doesn't exist — fine
-    }
-  }
-}
+// Re-exported for the DB-role integration tests, which call it explicitly to
+// make DATABASE_URL (and the owner URL/password) available at runtime.
+export { loadDotEnv };
 
 loadDotEnv();
 

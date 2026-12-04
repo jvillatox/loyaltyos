@@ -127,9 +127,10 @@ jobs:
       - name: Check Prisma schema drift
         env:
           PGPASSWORD: loyaltyos
+          SHADOW_DATABASE_URL: postgresql://loyaltyos:loyaltyos@localhost:5432/loyaltyos_shadow
         run: |
           psql -h localhost -U loyaltyos -d loyaltyos_test -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS loyaltyos_shadow;" -c "CREATE DATABASE loyaltyos_shadow;"
-          pnpm --filter @loyaltyos/api exec prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma --shadow-database-url "postgresql://loyaltyos:loyaltyos@localhost:5432/loyaltyos_shadow" --exit-code
+          pnpm --filter @loyaltyos/api exec prisma migrate diff --from-migrations prisma/migrations --to-schema prisma/schema.prisma --exit-code
 
       - name: Seed database
         run: pnpm --filter @loyaltyos/api exec tsx prisma/seed.ts
