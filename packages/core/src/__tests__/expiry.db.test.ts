@@ -1,7 +1,7 @@
 // Points-expiry behaviour against a real PostgreSQL database (PR B).
 // Runs only when TEST_DATABASE_URL is set (migrated LoyaltyOS schema).
-import type { ExpiryMode } from "@prisma/client";
-import { PrismaClient } from "@prisma/client";
+import type { ExpiryMode } from "@loyaltyos/db";
+import { createPrismaClient, type PrismaClient } from "@loyaltyos/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { addMonths } from "../expiry.js";
@@ -17,7 +17,7 @@ describe.skipIf(!databaseUrl)("PointsService expiry modes (PostgreSQL)", () => {
   let prisma: PrismaClient;
 
   beforeAll(() => {
-    prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    prisma = createPrismaClient({ connectionString: databaseUrl });
   });
 
   afterAll(async () => {

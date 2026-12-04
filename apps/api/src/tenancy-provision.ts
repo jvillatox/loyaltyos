@@ -1,5 +1,5 @@
+import { createPrismaClient } from "@loyaltyos/db";
 import { resolveTenantRlsMode } from "@loyaltyos/tenancy";
-import { PrismaClient } from "@prisma/client";
 
 import {
   APP_ROLE,
@@ -40,7 +40,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const db = new PrismaClient({ datasources: { db: { url: ownerUrl } } });
+  const db = createPrismaClient({ connectionString: ownerUrl });
 
   try {
     await provisionRoles(db, appPassword);

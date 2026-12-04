@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Prisma 5.22 → 7.10.1 (pinned).** The generated client moves to a new
+  `@loyaltyos/db` workspace package and is produced by the `prisma-client`
+  generator; runtime uses the `@prisma/adapter-pg` driver adapter, and the
+  datasource URL now comes from `prisma.config.ts` (`url`/`binaryTargets` are gone
+  from `schema.prisma`). No user-facing behavior change.
+
+### Upgrade notes
+
+1. **Operators must rebuild the image.** The generated client is no longer
+   committed; the Docker image build runs `prisma generate` into
+   `packages/db/src/generated` (gitignored) before bundling, so a source-checkout
+   build must run `pnpm db:generate` before `pnpm build`/typecheck/test.
+
 ## [1.10.0] - 2026-12-03
 
 ### Added

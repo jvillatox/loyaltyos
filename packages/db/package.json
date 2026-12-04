@@ -1,0 +1,29 @@
+{
+  "name": "@loyaltyos/db",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "db:generate": "prisma generate --schema ../../apps/api/prisma/schema.prisma",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src/ --ignore-pattern 'src/generated/**'",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "pg": "^8.12.0"
+  },
+  "devDependencies": {
+    "@loyaltyos/config-eslint": "workspace:*",
+    "@loyaltyos/config-prettier": "workspace:*",
+    "@types/node": "^20.14.2",
+    "@types/pg": "^8.11.6",
+    "prisma": "7.10.1",
+    "typescript": "^5.5.2",
+    "vitest": "^1.6.0"
+  }
+}

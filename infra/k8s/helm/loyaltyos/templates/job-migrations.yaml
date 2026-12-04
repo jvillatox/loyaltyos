@@ -41,7 +41,7 @@ spec:
               set -e
               echo "==> Running Prisma migrations..."
               MIGRATION_URL="${MIGRATION_DATABASE_URL:-$DATABASE_URL}"
-              DATABASE_URL="$MIGRATION_URL" npx prisma migrate deploy --schema=apps/api/prisma/schema.prisma
+              DATABASE_URL="$MIGRATION_URL" npx prisma migrate deploy --config apps/api/prisma.config.ts
               # Provision after migrations: the script grants DML on existing tables
               # and creates app_org_for_program(), validated against the Program table.
               echo "==> Provisioning tenancy database roles..."

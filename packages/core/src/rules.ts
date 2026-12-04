@@ -1,4 +1,4 @@
-import type { PointRule } from "@prisma/client";
+import type { PointRule } from "@loyaltyos/db";
 
 interface RuleEvaluation {
   multiplier: number;

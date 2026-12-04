@@ -12,7 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@prisma/client": "^5.15.0"
+    "@loyaltyos/db": "workspace:*"
   },
   "devDependencies": {
     "@loyaltyos/config-eslint": "workspace:*",

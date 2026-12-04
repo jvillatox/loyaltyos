@@ -1,5 +1,5 @@
 import type { PointsService } from "@loyaltyos/core";
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@loyaltyos/db";
 
 import { assignVariant } from "./ab-testing.js";
 import { createRepository } from "./repository.js";

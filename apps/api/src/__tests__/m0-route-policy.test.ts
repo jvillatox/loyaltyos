@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { ADMIN_ROLES } from "@loyaltyos/permissions";
 import type { AdminRole } from "@loyaltyos/permissions";
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@loyaltyos/db";
 import type { FastifyInstance, HTTPMethods } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 

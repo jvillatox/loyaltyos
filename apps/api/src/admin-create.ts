@@ -2,9 +2,9 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { hashPassword } from "@loyaltyos/core";
+import type { AdminRole, AdminUser } from "@loyaltyos/db";
+import { createPrismaClient } from "@loyaltyos/db";
 import { isAdminRole } from "@loyaltyos/permissions";
-import type { AdminRole, AdminUser } from "@prisma/client";
-import { PrismaClient } from "@prisma/client";
 
 import type { TenancyUserMirror, TenantDb } from "./lib/tenancy-users.js";
 import { ensureDefaultOrganization, syncTenancyUserToAdminUser } from "./lib/tenancy-users.js";
@@ -173,7 +173,10 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const prisma = new PrismaClient({ log: ["warn", "error"] });
+  const prisma = createPrismaClient({
+    connectionString: process.env.MIGRATION_DATABASE_URL ?? process.env.DATABASE_URL,
+    log: ["warn", "error"],
+  });
   try {
     const passwordHash = await hashPassword(password);
     const admin = await prisma.$transaction((tx) =>

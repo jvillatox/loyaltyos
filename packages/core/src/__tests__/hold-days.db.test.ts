@@ -1,6 +1,6 @@
 // Program-level point hold (issue #34) against a real PostgreSQL database.
 // Runs only when TEST_DATABASE_URL is set (migrated LoyaltyOS schema).
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient, type PrismaClient } from "@loyaltyos/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { PointsService } from "../service.js";
@@ -15,7 +15,7 @@ describe.skipIf(!databaseUrl)("PointsService hold days (PostgreSQL)", () => {
   let prisma: PrismaClient;
 
   beforeAll(() => {
-    prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    prisma = createPrismaClient({ connectionString: databaseUrl });
   });
 
   afterAll(async () => {

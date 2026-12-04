@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createTenantPrismaClient } from "@loyaltyos/tenancy";
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient, type PrismaClient } from "@loyaltyos/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createAdminUser } from "../admin-create.js";
@@ -54,7 +54,7 @@ describe.skipIf(!databaseUrl)("production CLI scripts under RLS (PostgreSQL)", (
   const PROG = `prog_cli_${suffix}`;
 
   beforeAll(async () => {
-    adminPrisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    adminPrisma = createPrismaClient({ connectionString: databaseUrl });
     await adminPrisma.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${SCRATCH_DB}"`);
     await adminPrisma
       .$executeRawUnsafe(`DROP ROLE IF EXISTS ${APP_ROLE_NAME}`)
@@ -66,7 +66,7 @@ describe.skipIf(!databaseUrl)("production CLI scripts under RLS (PostgreSQL)", (
       stdio: "pipe",
     });
 
-    const owner = new PrismaClient({ datasources: { db: { url: scratchUrl() } } });
+    const owner = createPrismaClient({ connectionString: scratchUrl() });
 
     await owner.$executeRawUnsafe(
       `CREATE ROLE ${APP_ROLE_NAME} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${APP_ROLE_PASSWORD}'`,
@@ -92,7 +92,7 @@ describe.skipIf(!databaseUrl)("production CLI scripts under RLS (PostgreSQL)", (
     await enableRlsPolicies(owner);
     await owner.$disconnect();
 
-    const appPrisma = new PrismaClient({ datasources: { db: { url: appRoleUrl() } } });
+    const appPrisma = createPrismaClient({ connectionString: appRoleUrl() });
     enforceApp = createTenantPrismaClient(appPrisma, { mode: "enforce" });
   }, 60_000);
 

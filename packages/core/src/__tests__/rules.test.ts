@@ -1,4 +1,4 @@
-import type { PointRule } from "@prisma/client";
+import type { PointRule } from "@loyaltyos/db";
 import { describe, expect, it } from "vitest";
 
 import { calculateEffectiveAmount, evaluateRules } from "../rules.js";

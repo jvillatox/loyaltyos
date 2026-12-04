@@ -12,7 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@prisma/client": "^5.15.0",
+    "@loyaltyos/db": "workspace:*",
     "argon2": "^0.44.0"
   },
   "devDependencies": {

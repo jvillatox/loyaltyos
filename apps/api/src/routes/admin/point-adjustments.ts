@@ -1,5 +1,5 @@
 import { PointsService } from "@loyaltyos/core";
-import { type PointAdjustmentRequest, Prisma } from "@prisma/client";
+import { type PointAdjustmentRequest, Prisma } from "@loyaltyos/db";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 

@@ -1,4 +1,4 @@
-import type { Prisma, TransactionType } from "@prisma/client";
+import type { Prisma, TransactionType } from "@loyaltyos/db";
 
 // ── Adapter Capabilities ────────────────────────────────────────
 

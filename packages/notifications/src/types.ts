@@ -3,7 +3,7 @@ import type {
   NotificationChannel,
   NotificationStatus,
   NotificationTemplate,
-} from "@prisma/client";
+} from "@loyaltyos/db";
 
 export type { NotificationChannel, NotificationStatus };
 

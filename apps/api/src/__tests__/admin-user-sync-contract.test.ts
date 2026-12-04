@@ -36,6 +36,7 @@ const EXCLUDED_DIRS = new Set([
   ".git",
   ".next",
   ".astro",
+  "generated",
 ]);
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

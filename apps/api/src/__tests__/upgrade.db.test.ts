@@ -18,13 +18,13 @@
 //   (f) both pre-migration PATs are rebound to their owner's membership, and the
 //       inactive admin's PAT is rejected with 401.
 import { execSync } from "node:child_process";
-import { cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { hashPassword } from "@loyaltyos/core";
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient } from "@loyaltyos/db";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -45,6 +45,20 @@ const repoRoot = join(__dirname, "..", "..", "..", "..");
 const schemaPath = join(repoRoot, "apps", "api", "prisma", "schema.prisma");
 const migrationsDir = join(repoRoot, "apps", "api", "prisma", "migrations");
 const prismaBin = join(repoRoot, "apps", "api", "node_modules", ".bin", "prisma");
+
+// Prisma 7 resolves the datasource URL and the migrations directory from
+// `prisma.config.ts`, not from `--schema`. The upgrade rewrites migrations in two
+// stages (the v1.9.3 subset, then the full set), each with a different migrations
+// directory, so a single temp config reads the schema/migrations paths from env
+// and both stages reuse it.
+const prismaConfig = [
+  'import { defineConfig } from "prisma/config";',
+  "export default defineConfig({",
+  "  schema: process.env.UPGRADE_SCHEMA_PATH,",
+  "  migrations: { path: process.env.UPGRADE_MIGRATIONS_PATH },",
+  "  datasource: { url: process.env.DATABASE_URL },",
+  "});",
+].join("\n");
 
 function scratchUrl(): string {
   const url = new URL(databaseUrl!);
@@ -84,7 +98,7 @@ describe.skipIf(!databaseUrl)("v1.9.3 → current admin-auth upgrade", () => {
   let tmp: string;
 
   beforeAll(async () => {
-    const adminPrisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    const adminPrisma = createPrismaClient({ connectionString: databaseUrl });
     await adminPrisma.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${SCRATCH_DB}"`);
     await adminPrisma.$executeRawUnsafe(`CREATE DATABASE "${SCRATCH_DB}"`);
     await adminPrisma.$disconnect();
@@ -92,16 +106,23 @@ describe.skipIf(!databaseUrl)("v1.9.3 → current admin-auth upgrade", () => {
     // 1. Apply the v1.9.3 migrations (everything before the tenancy migration).
     tmp = mkdtempSync(join(tmpdir(), "loyaltyos-upg-"));
     cpSync(schemaPath, join(tmp, "schema.prisma"));
-    cpSync(join(migrationsDir, "migration_lock.toml"), join(tmp, "migration_lock.toml"));
     const tmpMigrations = join(tmp, "migrations");
+    mkdirSync(tmpMigrations, { recursive: true });
+    cpSync(join(migrationsDir, "migration_lock.toml"), join(tmpMigrations, "migration_lock.toml"));
     const isMigrationDir = (entry: string): boolean => /^\d{14}_/.test(entry);
     for (const entry of readdirSync(migrationsDir)) {
       if (isMigrationDir(entry) && entry < TENANCY_MIGRATION) {
         cpSync(join(migrationsDir, entry), join(tmpMigrations, entry), { recursive: true });
       }
     }
-    const env = { ...process.env, DATABASE_URL: scratchUrl() };
-    execSync(`"${prismaBin}" migrate deploy --schema "${join(tmp, "schema.prisma")}"`, {
+    writeFileSync(join(tmp, "prisma.config.ts"), prismaConfig);
+    const env = {
+      ...process.env,
+      DATABASE_URL: scratchUrl(),
+      UPGRADE_SCHEMA_PATH: join(tmp, "schema.prisma"),
+      UPGRADE_MIGRATIONS_PATH: tmpMigrations,
+    };
+    execSync(`"${prismaBin}" migrate deploy --config "${join(tmp, "prisma.config.ts")}"`, {
       env,
       stdio: "pipe",
     });
@@ -115,7 +136,7 @@ describe.skipIf(!databaseUrl)("v1.9.3 → current admin-auth upgrade", () => {
     const inactivePat = generateToken();
     inactivePatToken = inactivePat.token;
 
-    const seed = new PrismaClient({ datasources: { db: { url: scratchUrl() } } });
+    const seed = createPrismaClient({ connectionString: scratchUrl() });
     const statements = [
       `INSERT INTO "Program" ("id", "name", "updatedAt") VALUES ('${PROGRAM_A}', 'Upgrade Program A', NOW())`,
       `INSERT INTO "Program" ("id", "name", "updatedAt") VALUES ('${PROGRAM_B}', 'Upgrade Program B', NOW())`,
@@ -141,7 +162,14 @@ describe.skipIf(!databaseUrl)("v1.9.3 → current admin-auth upgrade", () => {
     // 3. Apply this PR's migrations on top of the v1.9.3 data — no manual
     // backfill script. The migration's own idempotent backfill mirrors every
     // AdminUser into User + OrganizationMembership and remaps the sessions.
-    execSync(`"${prismaBin}" migrate deploy --schema "${schemaPath}"`, { env, stdio: "pipe" });
+    execSync(`"${prismaBin}" migrate deploy --config "${join(tmp, "prisma.config.ts")}"`, {
+      env: {
+        ...env,
+        UPGRADE_SCHEMA_PATH: schemaPath,
+        UPGRADE_MIGRATIONS_PATH: migrationsDir,
+      },
+      stdio: "pipe",
+    });
 
     // 4. Boot the real API against the scratch DB. DATABASE_URL must be set
     // before db.ts is imported (it constructs the Prisma client eagerly).
@@ -158,7 +186,7 @@ describe.skipIf(!databaseUrl)("v1.9.3 → current admin-auth upgrade", () => {
     // before the DROP DATABASE below.
     const { prisma } = await import("../db.js");
     await prisma.$disconnect();
-    const cleanup = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    const cleanup = createPrismaClient({ connectionString: databaseUrl });
     await cleanup.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${SCRATCH_DB}"`);
     await cleanup.$disconnect();
     if (tmp) rmSync(tmp, { recursive: true, force: true });
@@ -281,7 +309,7 @@ describe.skipIf(!databaseUrl)("v1.9.3 → current admin-auth upgrade", () => {
   });
 
   it("(f) both PATs rebound to their owner's membership; the inactive admin's is 401", async () => {
-    const check = new PrismaClient({ datasources: { db: { url: scratchUrl() } } });
+    const check = createPrismaClient({ connectionString: scratchUrl() });
     try {
       const pat = await check.personalAccessToken.findUnique({
         where: { id: "pat_upg" },
@@ -312,7 +340,7 @@ describe.skipIf(!databaseUrl)("v1.9.3 → current admin-auth upgrade", () => {
   });
 
   it("(g) pre-migration SERVER and CLIENT API keys are hashed and still authenticate", async () => {
-    const check = new PrismaClient({ datasources: { db: { url: scratchUrl() } } });
+    const check = createPrismaClient({ connectionString: scratchUrl() });
     try {
       const server = await check.apiKey.findUnique({ where: { id: "api_upg_server" } });
       expect(server?.keyHash).toBe(hashToken("upg-server-key"));

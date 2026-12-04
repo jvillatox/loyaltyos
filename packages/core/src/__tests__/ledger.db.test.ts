@@ -1,7 +1,7 @@
 // Ledger behaviour against a real PostgreSQL database.
 // Runs only when TEST_DATABASE_URL is set (migrated LoyaltyOS schema), e.g.
 //   TEST_DATABASE_URL=postgresql://user:pass@localhost:5433/loyaltyos_test pnpm --filter @loyaltyos/core test
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient, type PrismaClient } from "@loyaltyos/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { verifyConsistency } from "../ledger.js";
@@ -29,7 +29,7 @@ describe.skipIf(!databaseUrl)("PointsService ledger (PostgreSQL)", () => {
   let prisma: PrismaClient;
 
   beforeAll(() => {
-    prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    prisma = createPrismaClient({ connectionString: databaseUrl });
   });
 
   afterAll(async () => {

@@ -1,7 +1,7 @@
 import { MIN_MASTER_KEY_LENGTH } from "@loyaltyos/coalition";
+import type { PrismaClient } from "@loyaltyos/db";
 import type { TenantRlsMode } from "@loyaltyos/tenancy";
 import { resolveTenantRlsMode } from "@loyaltyos/tenancy";
-import type { PrismaClient } from "@prisma/client";
 
 import { prisma } from "../db.js";
 import { adminAuthMode } from "./auth/admin-lucia.js";

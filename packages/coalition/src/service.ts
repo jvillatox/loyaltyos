@@ -1,5 +1,5 @@
 import { PointsService } from "@loyaltyos/core";
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@loyaltyos/db";
 import CircuitBreaker from "opossum";
 
 import { createApprecioAdapter } from "./adapters/apprecio.js";

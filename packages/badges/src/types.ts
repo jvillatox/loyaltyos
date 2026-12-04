@@ -1,4 +1,4 @@
-import type { Badge, Tier } from "@prisma/client";
+import type { Badge, Tier } from "@loyaltyos/db";
 
 export type BadgeRow = Badge;
 export type TierRow = Tier;

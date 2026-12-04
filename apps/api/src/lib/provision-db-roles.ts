@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@loyaltyos/db";
 
 export const APP_ROLE = "loyaltyos_app";
 export const LIST_ORGS_FUNCTION = "app_list_organization_ids";

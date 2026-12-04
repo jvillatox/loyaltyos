@@ -1,6 +1,8 @@
 node_modules/
 dist/
 build/
+# Prisma 7 generated client (produced by `pnpm db:generate`, never committed)
+packages/db/src/generated/
 .turbo/
 .astro/
 .next/

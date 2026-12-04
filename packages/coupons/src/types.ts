@@ -1,6 +1,6 @@
-import type { Coupon, CouponMode } from "@prisma/client";
+import type { Coupon, CouponMode } from "@loyaltyos/db";
 
-export type { CouponDiscountType, CouponMode } from "@prisma/client";
+export type { CouponDiscountType, CouponMode } from "@loyaltyos/db";
 
 export interface CouponCreateInput {
   programId: string;
