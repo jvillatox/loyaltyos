@@ -1,7 +1,7 @@
 import { memberListQuerySchema, memberTransactionsQuerySchema } from "@loyaltyos/api-contract";
 import { BadgesService, TiersService } from "@loyaltyos/badges";
 import { deriveOrganizationId, PointsService, requireOrganizationId } from "@loyaltyos/core";
-import { type PointAdjustmentRequest, Prisma } from "@prisma/client";
+import { type PointAdjustmentRequest, Prisma } from "@loyaltyos/db";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 

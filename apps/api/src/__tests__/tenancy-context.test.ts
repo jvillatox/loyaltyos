@@ -17,7 +17,7 @@
 //      `audit` invokes the callback without throwing.
 //   6. The SECURITY DEFINER function returns only the org id and resists SQL
 //      injection; 20 concurrent ledger-style transactions are lossless.
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, createPrismaClient, type PrismaClient } from "@loyaltyos/db";
 import {
   createTenantPrismaClient,
   resolveOrganizationId,
@@ -54,7 +54,7 @@ describe.skipIf(!ownerUrl)("tenancy context extension (PostgreSQL)", () => {
   let createdAppOrgForProgram = false;
 
   beforeAll(async () => {
-    owner = new PrismaClient({ datasources: { db: { url: ownerUrl! } } });
+    owner = createPrismaClient({ connectionString: ownerUrl! });
 
     // Least-privileged role for RLS enforcement (superusers bypass RLS).
     await owner.$executeRawUnsafe(`DROP OWNED BY ${APP_ROLE_NAME}`).catch(() => undefined);
@@ -115,7 +115,7 @@ describe.skipIf(!ownerUrl)("tenancy context extension (PostgreSQL)", () => {
     });
     await owner.program.create({ data: { id: PROG_A, name: "Prog A", organizationId: ORG_A } });
 
-    app = new PrismaClient({ datasources: { db: { url: appRoleUrlFrom(ownerUrl!) } } });
+    app = createPrismaClient({ connectionString: appRoleUrlFrom(ownerUrl!) });
     enforceOwner = createTenantPrismaClient(owner, { mode: "enforce" });
     enforceApp = createTenantPrismaClient(app, { mode: "enforce" });
   });

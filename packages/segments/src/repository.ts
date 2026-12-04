@@ -1,5 +1,5 @@
 import { deriveOrganizationId } from "@loyaltyos/core";
-import type { Prisma, PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@loyaltyos/db";
 
 import type {
   MemberWithComputedFields,

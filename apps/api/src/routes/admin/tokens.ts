@@ -1,5 +1,5 @@
+import type { OrganizationMembership } from "@loyaltyos/db";
 import { adminRoleRank } from "@loyaltyos/permissions";
-import type { OrganizationMembership } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 

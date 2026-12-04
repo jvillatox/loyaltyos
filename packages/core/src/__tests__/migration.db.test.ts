@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient, type PrismaClient } from "@loyaltyos/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
@@ -40,14 +40,14 @@ describe.skipIf(!databaseUrl)("points expiry migration (v1.7.0 -> lots)", () => 
   // schema) are far slower than Vitest's 5s default, so give the hooks and test a
   // generous ceiling.
   beforeAll(async () => {
-    adminPrisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    adminPrisma = createPrismaClient({ connectionString: databaseUrl });
     await adminPrisma.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${SCRATCH_DB}"`);
     await adminPrisma.$executeRawUnsafe(`CREATE DATABASE "${SCRATCH_DB}"`);
   }, 30_000);
 
   afterAll(async () => {
     await adminPrisma.$disconnect();
-    const cleanup = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    const cleanup = createPrismaClient({ connectionString: databaseUrl });
     await cleanup.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${SCRATCH_DB}"`);
     await cleanup.$disconnect();
   }, 30_000);
@@ -73,7 +73,7 @@ describe.skipIf(!databaseUrl)("points expiry migration (v1.7.0 -> lots)", () => 
     });
 
     // 2. Seed v1.7.0-style data (no lots, no debt, no expiry columns yet).
-    const prisma = new PrismaClient({ datasources: { db: { url: scratchUrl() } } });
+    const prisma = createPrismaClient({ connectionString: scratchUrl() });
     const seedStatements = [
       `INSERT INTO "Program" ("id", "name", "updatedAt") VALUES ('prog_mig', 'v170', NOW())`,
       `INSERT INTO "Member" ("id", "programId", "updatedAt") VALUES ('mem_pos', 'prog_mig', NOW())`,
@@ -97,7 +97,7 @@ describe.skipIf(!databaseUrl)("points expiry migration (v1.7.0 -> lots)", () => 
     // one on (accountId, organizationId), and organizationId is still NULL here (this
     // test upgrades a v1.7.0 database but does not run the tenancy backfill), so an
     // `include: { lots: true }` join on organizationId would silently miss every lot.
-    const verify = new PrismaClient({ datasources: { db: { url: scratchUrl() } } });
+    const verify = createPrismaClient({ connectionString: scratchUrl() });
     try {
       const accounts = await verify.pointAccount.findMany({
         where: { programId: "prog_mig" },

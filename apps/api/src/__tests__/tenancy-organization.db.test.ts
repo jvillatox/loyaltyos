@@ -10,7 +10,7 @@
 //  3. moveProgram rewrites Program and all its children to another Organization
 //     in one transaction, relying on the DEFERRABLE INITIALLY DEFERRED composite
 //     FKs so the intermediate state never trips a constraint.
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient, type PrismaClient } from "@loyaltyos/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { backfillOrganizationColumns } from "../lib/tenancy-org.js";
@@ -27,7 +27,7 @@ describe.skipIf(!databaseUrl)("tenancy organizationId columns (PostgreSQL)", () 
   const suffix = Date.now().toString();
 
   beforeAll(() => {
-    prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    prisma = createPrismaClient({ connectionString: databaseUrl });
   });
 
   afterAll(async () => {

@@ -5,7 +5,7 @@ import {
 } from "@loyaltyos/api-contract";
 import { CampaignsService } from "@loyaltyos/campaigns";
 import { PointsService } from "@loyaltyos/core";
-import type { Prisma } from "@prisma/client";
+import type { Prisma } from "@loyaltyos/db";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 

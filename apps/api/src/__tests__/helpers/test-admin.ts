@@ -7,7 +7,7 @@ import type {
   OrganizationMembership,
   PrismaClient,
   User,
-} from "@prisma/client";
+} from "@loyaltyos/db";
 
 import { createAdminUser } from "../../admin-create.js";
 import { apiKeyPrefix, generateToken, hashToken } from "../../lib/personal-access-token.js";

@@ -10,23 +10,27 @@
     "REDIS_URL"
   ],
   "tasks": {
+    "db:generate": {
+      "cache": false
+    },
     "build": {
-      "dependsOn": ["^build"],
+      "dependsOn": ["^build", "^db:generate"],
       "outputs": ["dist/**", "build/**", ".next/**"]
     },
     "dev": {
       "cache": false,
-      "persistent": true
+      "persistent": true,
+      "dependsOn": ["^db:generate"]
     },
     "lint": {
-      "dependsOn": ["^build"]
+      "dependsOn": ["^build", "^db:generate"]
     },
     "test": {
-      "dependsOn": ["build"],
+      "dependsOn": ["build", "^db:generate"],
       "inputs": ["src/**", "test/**", "**/*.test.*", "**/*.spec.*"]
     },
     "typecheck": {
-      "dependsOn": ["^build"]
+      "dependsOn": ["^build", "^db:generate"]
     }
   }
 }

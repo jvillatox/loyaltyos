@@ -1,4 +1,4 @@
-import type { PointTransaction, TransactionType } from "@prisma/client";
+import type { PointTransaction, TransactionType } from "@loyaltyos/db";
 import { describe, expect, it } from "vitest";
 
 import { applyTxToBalance, verifyConsistency } from "../ledger.js";

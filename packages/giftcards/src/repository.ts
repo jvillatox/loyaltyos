@@ -6,7 +6,7 @@ import type {
   Prisma,
   PrismaClient,
   TermsTemplate,
-} from "@prisma/client";
+} from "@loyaltyos/db";
 
 import type {
   CreateBatchInput,

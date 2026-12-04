@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient } from "@loyaltyos/db";
 
 import { redactSecrets } from "./lib/provision-db-roles.js";
 import { moveProgram } from "./lib/tenancy-move-program.js";
@@ -23,7 +23,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const db = new PrismaClient({ datasources: { db: { url: ownerUrl } } });
+  const db = createPrismaClient({ connectionString: ownerUrl });
 
   try {
     const result = await moveProgram(db, programId, organizationId);

@@ -6,7 +6,7 @@ import type {
   Prisma,
   PrismaClient,
   UserStatus,
-} from "@prisma/client";
+} from "@loyaltyos/db";
 
 // Tenancy compatibility path (docs/design/tenancy.md §4 step 1). Until PR 7
 // switches auth to the new identity tables, AdminUser stays the source of truth

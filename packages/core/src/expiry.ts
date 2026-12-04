@@ -1,4 +1,4 @@
-import type { ExpiryMode } from "@prisma/client";
+import type { ExpiryMode } from "@loyaltyos/db";
 
 /**
  * Adds `months` calendar months to `date`, clamping to the last day of the

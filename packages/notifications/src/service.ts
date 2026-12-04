@@ -1,4 +1,4 @@
-import type { NotificationChannel, PrismaClient } from "@prisma/client";
+import type { NotificationChannel, PrismaClient } from "@loyaltyos/db";
 
 import { NoopProvider } from "./provider.js";
 import { render } from "./renderer.js";

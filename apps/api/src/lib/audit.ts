@@ -1,5 +1,5 @@
 import { deriveOrganizationId } from "@loyaltyos/core";
-import type { AuditAction, AuditActorType } from "@prisma/client";
+import type { AuditAction, AuditActorType } from "@loyaltyos/db";
 
 import { prisma } from "../db.js";
 

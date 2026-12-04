@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient } from "@loyaltyos/db";
 
 import { generateApiKey } from "./lib/personal-access-token.js";
 
@@ -72,7 +72,10 @@ async function main(): Promise<void> {
   const command = process.argv[2];
   const opts = parseArgs(process.argv.slice(3));
 
-  const prisma = new PrismaClient({ log: ["warn", "error"] });
+  const prisma = createPrismaClient({
+    connectionString: process.env.MIGRATION_DATABASE_URL ?? process.env.DATABASE_URL,
+    log: ["warn", "error"],
+  });
 
   try {
     if (command === "create") {

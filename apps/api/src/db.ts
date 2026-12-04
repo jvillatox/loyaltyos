@@ -1,5 +1,6 @@
+import type { PrismaClient } from "@loyaltyos/db";
+import { createPrismaClient } from "@loyaltyos/db";
 import { createTenantPrismaClient, resolveTenantRlsMode } from "@loyaltyos/tenancy";
-import { PrismaClient } from "@prisma/client";
 import { readFileSync } from "fs";
 import { resolve } from "path";
 
@@ -39,7 +40,7 @@ const globalForPrisma = globalThis as unknown as {
 
 const basePrisma =
   globalForPrisma.basePrisma ??
-  new PrismaClient({
+  createPrismaClient({
     log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
   });
 

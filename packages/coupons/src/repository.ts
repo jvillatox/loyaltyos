@@ -1,5 +1,5 @@
 import { deriveOrganizationId, requireOrganizationId } from "@loyaltyos/core";
-import type { Coupon, PrismaClient } from "@prisma/client";
+import type { Coupon, PrismaClient } from "@loyaltyos/db";
 
 import type { CouponCreateInput, CouponUpdateInput, CouponWithRedemptions } from "./types.js";
 

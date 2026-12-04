@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 
+import type { AuditActorType, OrganizationMembership } from "@loyaltyos/db";
 import type { AdminRole } from "@loyaltyos/permissions";
 import { isAdminRole, minAdminRole } from "@loyaltyos/permissions";
 import {
@@ -7,7 +8,6 @@ import {
   resolveTenantRlsMode,
   runWithTenant,
 } from "@loyaltyos/tenancy";
-import type { AuditActorType, OrganizationMembership } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import fp from "fastify-plugin";
 

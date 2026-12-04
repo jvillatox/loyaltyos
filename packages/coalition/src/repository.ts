@@ -1,5 +1,5 @@
 import { deriveOrganizationId } from "@loyaltyos/core";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@loyaltyos/db";
 
 import type { CoalitionAccountRow, CoalitionConfigRow, CoalitionTransactionRow } from "./types.js";
 

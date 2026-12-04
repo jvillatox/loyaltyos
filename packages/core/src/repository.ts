@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@loyaltyos/db";
 
 import { deriveOrganizationId } from "./tenancy.js";
 import type { PaginatedResult, PaginationParams } from "./types.js";

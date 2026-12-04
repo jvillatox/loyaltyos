@@ -24,24 +24,13 @@ COPY --from=pruner /app/tsconfig.base.json ./tsconfig.base.json
 RUN cd apps/api && npx prisma generate
 RUN pnpm turbo build --filter=@loyaltyos/api
 
-# Save generated prisma client (contains the query engine and generated types).
-# The engine was downloaded by `prisma generate` respecting binaryTargets.
-RUN PRISMA_PKG_DIR=$(find node_modules/.pnpm -maxdepth 1 -name '@prisma+client@*' -type d | head -1) && \
-    cp -r "$PRISMA_PKG_DIR/node_modules/.prisma" /tmp/prisma-client
-
-# Wipe node_modules and reinstall production-only.
-# --ignore-scripts skips the prisma postinstall which would download all platform
-# engines (~31 MB). The prisma CLI auto-downloads the schema-engine on first
-# `prisma migrate deploy` at container startup (entrypoint.sh).
+# Wipe node_modules and reinstall production-only. Prisma 7's generated client
+# lives in packages/db/src/generated (inlined into dist/index.js by esbuild), not
+# in node_modules/.prisma, so there is no engine directory to preserve across the
+# reinstall.
 RUN rm -rf node_modules && \
     node -e "const p=require('./package.json'); delete p.scripts.prepare; require('fs').writeFileSync('package.json',JSON.stringify(p,null,2))" && \
     pnpm install --frozen-lockfile --prod --ignore-scripts --config.shamefully-hoist=true
-
-# Restore generated prisma client into the freshly installed @prisma/client
-RUN PRISMA_PKG_DIR=$(find node_modules/.pnpm -maxdepth 1 -name '@prisma+client@*' -type d | head -1) && \
-    mkdir -p "$PRISMA_PKG_DIR/node_modules" && \
-    cp -r /tmp/prisma-client "$PRISMA_PKG_DIR/node_modules/.prisma" && \
-    rm -rf /tmp/prisma-client
 
 # Remove dev-only workspace packages and their transitive dependencies.
 # config-eslint / config-prettier are pulled in by turbo prune.
@@ -88,7 +77,7 @@ RUN find node_modules -name '*.d.ts' -not -path '*@prisma/client*' -delete && \
 
 # Stage 3: Runtime
 FROM node:22-alpine AS runtime
-RUN apk add --no-cache curl openssl && \
+RUN apk add --no-cache curl && \
     addgroup -S loyaltyos && adduser -S loyaltyos -G loyaltyos
 
 USER loyaltyos
@@ -102,6 +91,7 @@ COPY --from=builder --chown=loyaltyos:loyaltyos /app/apps/api/dist ./apps/api/di
 COPY --from=builder --chown=loyaltyos:loyaltyos /app/apps/api/package.json ./apps/api/
 COPY --from=builder --chown=loyaltyos:loyaltyos /app/apps/api/node_modules ./apps/api/node_modules
 COPY --from=builder --chown=loyaltyos:loyaltyos /app/apps/api/prisma ./apps/api/prisma
+COPY --from=builder --chown=loyaltyos:loyaltyos /app/apps/api/prisma.config.ts ./apps/api/prisma.config.ts
 
 # Workspace packages (@loyaltyos/*) are inlined into dist/index.js by esbuild,
 # so only the single bundled file is needed at runtime.

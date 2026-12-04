@@ -1,5 +1,5 @@
 import { deriveOrganizationId, requireOrganizationId } from "@loyaltyos/core";
-import type { BadgeType, Prisma, PrismaClient } from "@prisma/client";
+import type { BadgeType, Prisma, PrismaClient } from "@loyaltyos/db";
 
 import type {
   BadgeCreateInput,

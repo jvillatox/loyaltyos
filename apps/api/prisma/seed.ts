@@ -1,14 +1,15 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion, @typescript-eslint/no-unnecessary-condition */
 
 import { hashPassword } from "@loyaltyos/core";
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient } from "@loyaltyos/db";
 
 import { createAdminUser } from "../src/admin-create.js";
 import { apiKeyPrefix, hashToken } from "../src/lib/personal-access-token.js";
 import { backfillOrganizationColumns } from "../src/lib/tenancy-org.js";
 import { ensureDefaultOrganization } from "../src/lib/tenancy-users.js";
 
-const prisma = new PrismaClient({
+const prisma = createPrismaClient({
+  connectionString: process.env.MIGRATION_DATABASE_URL ?? process.env.DATABASE_URL,
   log: ["warn", "error"],
 });
 

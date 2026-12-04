@@ -1,5 +1,5 @@
+import type { PrismaClient } from "@loyaltyos/db";
 import type { TenantRlsMode } from "@loyaltyos/tenancy";
-import type { PrismaClient } from "@prisma/client";
 
 export type ProvisionDb = Pick<PrismaClient, "$executeRawUnsafe">;
 

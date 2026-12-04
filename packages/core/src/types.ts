@@ -1,4 +1,4 @@
-import type { TransactionType } from "@prisma/client";
+import type { TransactionType } from "@loyaltyos/db";
 
 export type { TransactionType };
 

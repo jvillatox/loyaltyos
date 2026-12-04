@@ -1,4 +1,4 @@
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@loyaltyos/db";
 
 import { DEFAULT_ORG_ID, ensureDefaultOrganization } from "./tenancy-users.js";
 

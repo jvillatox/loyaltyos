@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@loyaltyos/db";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {

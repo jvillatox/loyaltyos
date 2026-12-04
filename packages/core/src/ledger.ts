@@ -1,4 +1,4 @@
-import type { PointLot, PointTransaction, TransactionType } from "@prisma/client";
+import type { PointLot, PointTransaction, TransactionType } from "@loyaltyos/db";
 
 /**
  * Ledger verification helpers. The ledger is immutable — rows are never deleted.

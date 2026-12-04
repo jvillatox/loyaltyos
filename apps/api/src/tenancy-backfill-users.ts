@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient } from "@loyaltyos/db";
 
 import { redactSecrets } from "./lib/provision-db-roles.js";
 import { backfillTenancyUsers, DEFAULT_ORG_NAME } from "./lib/tenancy-users.js";
@@ -20,7 +20,7 @@ async function main(): Promise<void> {
   }
 
   const dryRun = process.argv.includes("--dry-run");
-  const db = new PrismaClient({ datasources: { db: { url: ownerUrl } } });
+  const db = createPrismaClient({ connectionString: ownerUrl });
 
   try {
     if (dryRun) {

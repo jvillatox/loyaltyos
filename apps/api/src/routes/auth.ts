@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 
+import type { Prisma } from "@loyaltyos/db";
 import { resolveTenantRlsMode } from "@loyaltyos/tenancy";
-import type { Prisma } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 

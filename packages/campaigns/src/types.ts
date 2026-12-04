@@ -1,4 +1,4 @@
-import type { CampaignType } from "@prisma/client";
+import type { CampaignType } from "@loyaltyos/db";
 
 export type { CampaignType };
 

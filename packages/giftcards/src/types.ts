@@ -6,7 +6,7 @@ import type {
   GiftCardTransaction,
   GiftCardTxType as _GiftCardTxType,
   TermsTemplate,
-} from "@prisma/client";
+} from "@loyaltyos/db";
 
 // Re-export Prisma enums
 export type BatchStatus = _BatchStatus;

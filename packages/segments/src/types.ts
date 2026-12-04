@@ -1,4 +1,4 @@
-import type { Segment } from "@prisma/client";
+import type { Segment } from "@loyaltyos/db";
 
 export type SegmentRow = Segment;
 

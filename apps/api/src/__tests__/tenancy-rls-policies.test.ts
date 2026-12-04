@@ -1,5 +1,9 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { getDMMF } from "@prisma/get-dmmf";
 import { GLOBAL_MODELS } from "@loyaltyos/tenancy";
-import { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -17,7 +21,16 @@ import {
 // test until it is added to (or removed from) TENANT_TABLES.
 describe("TENANT_TABLES contract", () => {
   it("covers exactly the non-global models with an organizationId column", () => {
-    const expected = Prisma.dmmf.datamodel.models
+    const schemaPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../prisma/schema.prisma",
+    );
+    const dmmf = getDMMF({ datamodel: readFileSync(schemaPath, "utf-8") });
+    if ("type" in dmmf) {
+      throw new Error(`Failed to parse Prisma schema: ${dmmf.reason}`);
+    }
+
+    const expected = dmmf.datamodel.models
       .filter((model) => model.fields.some((field) => field.name === "organizationId"))
       .map((model) => model.name)
       .filter((name) => !GLOBAL_MODELS.has(name))

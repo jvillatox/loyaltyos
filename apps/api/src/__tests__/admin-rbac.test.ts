@@ -3,7 +3,7 @@ import { maskCode as maskCouponCode } from "@loyaltyos/coupons";
 import { maskCode } from "@loyaltyos/giftcards";
 import { ADMIN_ROLES, can } from "@loyaltyos/permissions";
 import type { AdminRole, Permission } from "@loyaltyos/permissions";
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@loyaltyos/db";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 

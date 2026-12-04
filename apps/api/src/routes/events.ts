@@ -1,7 +1,7 @@
 import { BadgesService, TiersService } from "@loyaltyos/badges";
 import { CampaignsService } from "@loyaltyos/campaigns";
 import { deriveOrganizationId, PointsService } from "@loyaltyos/core";
-import type { Prisma } from "@prisma/client";
+import type { Prisma } from "@loyaltyos/db";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 
