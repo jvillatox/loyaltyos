@@ -37,7 +37,7 @@ const NOEXEC_ROLE_PASSWORD = "tenancy_sweeps_noexec_pw";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "..", "..", "..", "..");
-const schemaPath = join(repoRoot, "apps", "api", "prisma", "schema.prisma");
+const configPath = join(repoRoot, "apps", "api", "prisma.config.ts");
 const prismaBin = join(repoRoot, "apps", "api", "node_modules", ".bin", "prisma");
 
 function scratchUrl(): string {
@@ -85,7 +85,7 @@ describe.skipIf(!databaseUrl)("tenancy background sweeps (PostgreSQL)", () => {
     await adminPrisma.$executeRawUnsafe(`CREATE DATABASE "${SCRATCH_DB}"`);
 
     // Full schema into the scratch database.
-    execSync(`"${prismaBin}" migrate deploy --schema "${schemaPath}"`, {
+    execSync(`"${prismaBin}" migrate deploy --config "${configPath}"`, {
       env: { ...process.env, DATABASE_URL: scratchUrl() },
       stdio: "pipe",
     });
@@ -308,7 +308,7 @@ describe.skipIf(!databaseUrl)("tenancy background sweeps — off/audit (PostgreS
       .catch(() => undefined);
     await adminPrisma.$executeRawUnsafe(`CREATE DATABASE "${OFF_SCRATCH_DB}"`);
 
-    execSync(`"${prismaBin}" migrate deploy --schema "${schemaPath}"`, {
+    execSync(`"${prismaBin}" migrate deploy --config "${configPath}"`, {
       env: { ...process.env, DATABASE_URL: offScratchUrl() },
       stdio: "pipe",
     });
