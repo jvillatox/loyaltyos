@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import type { Prisma } from "@loyaltyos/db";
 
 import type { RuleCondition, RuleGroup } from "./types.js";
 import { InvalidSegmentRuleError } from "./types.js";

@@ -2,3 +2,11 @@ packages:
   - apps/*
   - packages/*
   - docs-site
+
+# The deprecated @lucia-auth/adapter-prisma pins @prisma/client to ^4.2.0 || ^5.0.0.
+# It is runtime-compatible with Prisma 7 (the model delegate still exposes
+# fields/findUnique/findMany), so relax the peer range for this one package only.
+# Replacement of Lucia itself is tracked in a dedicated issue.
+peerDependencyRules:
+  allowedVersions:
+    "@lucia-auth/adapter-prisma>@prisma/client": "7.10.1"

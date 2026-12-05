@@ -1,5 +1,5 @@
 import { verifyPassword } from "@loyaltyos/core";
-import type { AdminRole } from "@prisma/client";
+import type { AdminRole } from "@loyaltyos/db";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 

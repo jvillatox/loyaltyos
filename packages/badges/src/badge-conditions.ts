@@ -1,5 +1,5 @@
+import type { Badge } from "@loyaltyos/db";
 import { evaluateRulesInContext } from "@loyaltyos/segments";
-import type { Badge } from "@prisma/client";
 
 import type { MemberAggregate } from "./types.js";
 

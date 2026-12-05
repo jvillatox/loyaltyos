@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient } from "@loyaltyos/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { loadDotEnv } from "../db.js";
@@ -237,7 +237,7 @@ if (process.env.CI === "true" && (!ownerUrl || !appUrl || !appPassword)) {
 
 describe.skipIf(!ownerUrl || !appUrl || !appPassword)("tenancy DB roles (integration)", () => {
   it("provisions loyaltyos_app as neither superuser nor BYPASSRLS", async () => {
-    const owner = new PrismaClient({ datasources: { db: { url: ownerUrl! } } });
+    const owner = createPrismaClient({ connectionString: ownerUrl! });
     try {
       const rows = await owner.$queryRawUnsafe<{ rolsuper: boolean; rolbypassrls: boolean }[]>(
         `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'loyaltyos_app'`,
@@ -251,7 +251,7 @@ describe.skipIf(!ownerUrl || !appUrl || !appPassword)("tenancy DB roles (integra
   });
 
   it("does not create a loyaltyos_platform BYPASSRLS role", async () => {
-    const owner = new PrismaClient({ datasources: { db: { url: ownerUrl! } } });
+    const owner = createPrismaClient({ connectionString: ownerUrl! });
     try {
       const rows = await owner.$queryRawUnsafe<{ rolname: string }[]>(
         `SELECT rolname FROM pg_roles WHERE rolname = 'loyaltyos_platform'`,
@@ -263,8 +263,8 @@ describe.skipIf(!ownerUrl || !appUrl || !appPassword)("tenancy DB roles (integra
   });
 
   it("grants the app role access to a table created by a later migration", async () => {
-    const owner = new PrismaClient({ datasources: { db: { url: ownerUrl! } } });
-    const app = new PrismaClient({ datasources: { db: { url: appUrl! } } });
+    const owner = createPrismaClient({ connectionString: ownerUrl! });
+    const app = createPrismaClient({ connectionString: appUrl! });
     const table = "tenancy_provision_check";
     try {
       await owner.$executeRawUnsafe(`DROP TABLE IF EXISTS "${table}"`);
@@ -281,7 +281,7 @@ describe.skipIf(!ownerUrl || !appUrl || !appPassword)("tenancy DB roles (integra
   });
 
   it("connects with a password containing a quote, dollar-quotes, and a backslash", async () => {
-    const owner = new PrismaClient({ datasources: { db: { url: ownerUrl! } } });
+    const owner = createPrismaClient({ connectionString: ownerUrl! });
     const role = "loyaltyos_provision_escape_test";
     const password = "p'a$$b\\c";
     const base = new URL(ownerUrl!);
@@ -290,7 +290,7 @@ describe.skipIf(!ownerUrl || !appUrl || !appPassword)("tenancy DB roles (integra
       await owner.$executeRawUnsafe(
         `CREATE ROLE ${role} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD ${quotePassword(password)}`,
       );
-      const probe = new PrismaClient({ datasources: { db: { url: probeUrl } } });
+      const probe = createPrismaClient({ connectionString: probeUrl });
       try {
         await probe.$queryRawUnsafe(`SELECT 1`);
       } finally {

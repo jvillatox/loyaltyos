@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@loyaltyos/db";
 
 import { createRepository } from "./repository.js";
 import { couponCreateSchema, couponUpdateSchema, generateCodesSchema } from "./schemas.js";

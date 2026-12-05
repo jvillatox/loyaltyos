@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createTenantPrismaClient, runWithTenant } from "@loyaltyos/tenancy";
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient, type PrismaClient } from "@loyaltyos/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { enableRlsPolicies } from "../lib/provision-rls-policies.js";
@@ -27,7 +27,7 @@ const APP_ROLE_PASSWORD = "tenancy_rls_app_pw";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "..", "..", "..", "..");
-const schemaPath = join(repoRoot, "apps", "api", "prisma", "schema.prisma");
+const configPath = join(repoRoot, "apps", "api", "prisma.config.ts");
 const prismaBin = join(repoRoot, "apps", "api", "node_modules", ".bin", "prisma");
 
 function scratchUrl(): string {
@@ -55,7 +55,7 @@ describe.skipIf(!databaseUrl)("tenancy RLS policies (PostgreSQL)", () => {
   const MEMBER_B = `m_rls_b_${suffix}`;
 
   beforeAll(async () => {
-    adminPrisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    adminPrisma = createPrismaClient({ connectionString: databaseUrl });
     await adminPrisma.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${SCRATCH_DB}"`);
     // Roles are cluster-wide, so drop any leftover from a prior (possibly failed)
     // run before recreating the scratch database and its grants.
@@ -65,12 +65,12 @@ describe.skipIf(!databaseUrl)("tenancy RLS policies (PostgreSQL)", () => {
     await adminPrisma.$executeRawUnsafe(`CREATE DATABASE "${SCRATCH_DB}"`);
 
     // Full schema into the scratch database.
-    execSync(`"${prismaBin}" migrate deploy --schema "${schemaPath}"`, {
+    execSync(`"${prismaBin}" migrate deploy --config "${configPath}"`, {
       env: { ...process.env, DATABASE_URL: scratchUrl() },
       stdio: "pipe",
     });
 
-    const owner = new PrismaClient({ datasources: { db: { url: scratchUrl() } } });
+    const owner = createPrismaClient({ connectionString: scratchUrl() });
 
     // Least-privileged app role (superusers bypass RLS, so the isolation proof
     // must run through a NOBYPASSRLS role).
@@ -101,7 +101,7 @@ describe.skipIf(!databaseUrl)("tenancy RLS policies (PostgreSQL)", () => {
     await enableRlsPolicies(owner);
     await owner.$disconnect();
 
-    appPrisma = new PrismaClient({ datasources: { db: { url: appRoleUrl() } } });
+    appPrisma = createPrismaClient({ connectionString: appRoleUrl() });
     enforceApp = createTenantPrismaClient(appPrisma, { mode: "enforce" });
   }, 60_000);
 

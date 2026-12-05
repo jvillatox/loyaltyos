@@ -1,5 +1,5 @@
-import type { PrismaClient } from "@prisma/client";
-import { Prisma } from "@prisma/client";
+import type { PrismaClient } from "@loyaltyos/db";
+import { Prisma } from "@loyaltyos/db";
 
 import { getTenant } from "./context.js";
 import { TenantContextMissing } from "./errors.js";

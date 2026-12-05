@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@loyaltyos/db";
 
 import { computeProgress } from "./badge-conditions.js";
 import type { Repository } from "./repository.js";

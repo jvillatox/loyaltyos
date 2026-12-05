@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import type { Prisma } from "@loyaltyos/db";
 
 import { prisma } from "../db.js";
 import { audit } from "./audit.js";

@@ -1,4 +1,4 @@
-import { type ExpiryMode, Prisma, type PrismaClient } from "@prisma/client";
+import { type ExpiryMode, Prisma, type PrismaClient } from "@loyaltyos/db";
 
 import { addMonths, lotExpiresAt } from "./expiry.js";
 import { applyTxToBalance } from "./ledger.js";

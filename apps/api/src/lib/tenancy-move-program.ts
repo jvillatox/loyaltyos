@@ -1,5 +1,5 @@
+import { Prisma, PrismaClient } from "@loyaltyos/db";
 import { invalidateOrganizationCache } from "@loyaltyos/tenancy";
-import { Prisma, PrismaClient } from "@prisma/client";
 
 import { PARENT_CHILD_TABLES, PROGRAM_TABLES } from "./tenancy-org.js";
 

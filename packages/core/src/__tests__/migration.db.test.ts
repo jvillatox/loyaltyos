@@ -5,12 +5,12 @@
 // new one), seeds v1.7.0-style data, applies the new migration, and asserts the
 // lot/debt invariant holds on every account.
 import { execSync } from "node:child_process";
-import { cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient, type PrismaClient } from "@loyaltyos/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
@@ -27,6 +27,18 @@ const schemaPath = join(appsApi, "prisma", "schema.prisma");
 const migrationsDir = join(appsApi, "prisma", "migrations");
 const prismaBin = join(appsApi, "node_modules", ".bin", "prisma");
 
+// Prisma 7 resolves the datasource URL and migrations dir from prisma.config.ts,
+// not --schema. The test migrates in two stages (v1.7.0 subset, then full), so a
+// single temp config reads schema/migrations from env and both stages reuse it.
+const prismaConfig = [
+  'import { defineConfig } from "prisma/config";',
+  "export default defineConfig({",
+  "  schema: process.env.MIG_SCHEMA_PATH,",
+  "  migrations: { path: process.env.MIG_MIGRATIONS_PATH },",
+  "  datasource: { url: process.env.DATABASE_URL },",
+  "});",
+].join("\n");
+
 function scratchUrl(): string {
   const url = new URL(databaseUrl!);
   url.pathname = `/${SCRATCH_DB}`;
@@ -40,14 +52,14 @@ describe.skipIf(!databaseUrl)("points expiry migration (v1.7.0 -> lots)", () => 
   // schema) are far slower than Vitest's 5s default, so give the hooks and test a
   // generous ceiling.
   beforeAll(async () => {
-    adminPrisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    adminPrisma = createPrismaClient({ connectionString: databaseUrl });
     await adminPrisma.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${SCRATCH_DB}"`);
     await adminPrisma.$executeRawUnsafe(`CREATE DATABASE "${SCRATCH_DB}"`);
   }, 30_000);
 
   afterAll(async () => {
     await adminPrisma.$disconnect();
-    const cleanup = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    const cleanup = createPrismaClient({ connectionString: databaseUrl });
     await cleanup.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${SCRATCH_DB}"`);
     await cleanup.$disconnect();
   }, 30_000);
@@ -66,14 +78,20 @@ describe.skipIf(!databaseUrl)("points expiry migration (v1.7.0 -> lots)", () => 
       cpSync(join(migrationsDir, entry), join(tmpMigrations, entry), { recursive: true });
     }
 
-    const env = { ...process.env, DATABASE_URL: scratchUrl() };
-    execSync(`"${prismaBin}" migrate deploy --schema "${join(tmp, "schema.prisma")}"`, {
+    writeFileSync(join(tmp, "prisma.config.ts"), prismaConfig);
+    const env = {
+      ...process.env,
+      DATABASE_URL: scratchUrl(),
+      MIG_SCHEMA_PATH: join(tmp, "schema.prisma"),
+      MIG_MIGRATIONS_PATH: tmpMigrations,
+    };
+    execSync(`"${prismaBin}" migrate deploy --config "${join(tmp, "prisma.config.ts")}"`, {
       env,
       stdio: "pipe",
     });
 
     // 2. Seed v1.7.0-style data (no lots, no debt, no expiry columns yet).
-    const prisma = new PrismaClient({ datasources: { db: { url: scratchUrl() } } });
+    const prisma = createPrismaClient({ connectionString: scratchUrl() });
     const seedStatements = [
       `INSERT INTO "Program" ("id", "name", "updatedAt") VALUES ('prog_mig', 'v170', NOW())`,
       `INSERT INTO "Member" ("id", "programId", "updatedAt") VALUES ('mem_pos', 'prog_mig', NOW())`,
@@ -90,14 +108,21 @@ describe.skipIf(!databaseUrl)("points expiry migration (v1.7.0 -> lots)", () => 
     await prisma.$disconnect();
 
     // 3. Apply the new migration on top of the v1.7.0 data.
-    execSync(`"${prismaBin}" migrate deploy --schema "${schemaPath}"`, { env, stdio: "pipe" });
+    execSync(`"${prismaBin}" migrate deploy --config "${join(tmp, "prisma.config.ts")}"`, {
+      env: {
+        ...env,
+        MIG_SCHEMA_PATH: schemaPath,
+        MIG_MIGRATIONS_PATH: migrationsDir,
+      },
+      stdio: "pipe",
+    });
 
     // 4. Verify the backfill produced a valid state. Lots are read directly rather
     // than through the PointAccount.lots relation: that relation is now a composite
     // one on (accountId, organizationId), and organizationId is still NULL here (this
     // test upgrades a v1.7.0 database but does not run the tenancy backfill), so an
     // `include: { lots: true }` join on organizationId would silently miss every lot.
-    const verify = new PrismaClient({ datasources: { db: { url: scratchUrl() } } });
+    const verify = createPrismaClient({ connectionString: scratchUrl() });
     try {
       const accounts = await verify.pointAccount.findMany({
         where: { programId: "prog_mig" },

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 
-import type { PrismaClient } from "@prisma/client";
-import { Prisma } from "@prisma/client";
+import type { PrismaClient } from "@loyaltyos/db";
+import { Prisma } from "@loyaltyos/db";
 
 import { generateCode, normalizeCode, validateChecksum } from "./code.js";
 import type { RedisLockFn } from "./locks.js";

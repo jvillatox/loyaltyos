@@ -2,7 +2,7 @@
 // the "no silent empty list" and "legacy (NULL-organizationId) program" logic
 // against a mocked `$queryRawUnsafe` surface rather than a real database. The
 // real-RLS behavior lives in tenancy-sweeps.db.test.ts.
-import { Prisma } from "@prisma/client";
+import { Prisma } from "@loyaltyos/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {

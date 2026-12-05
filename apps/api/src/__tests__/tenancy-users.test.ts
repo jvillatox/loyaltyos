@@ -1,5 +1,5 @@
 import { hashPassword } from "@loyaltyos/core";
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@loyaltyos/db";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 

@@ -25,7 +25,7 @@ const mockPrisma = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@prisma/client", () => ({}));
+vi.mock("@loyaltyos/db", () => ({}));
 
 let SegmentsService: typeof import("../service.js").SegmentsService;
 

@@ -1,5 +1,5 @@
+import { Prisma } from "@loyaltyos/db";
 import { resolveTenantRlsMode, runWithTenant } from "@loyaltyos/tenancy";
-import { Prisma } from "@prisma/client";
 
 import { prisma } from "../db.js";
 import { getBusinessMetrics } from "./business-metrics.js";

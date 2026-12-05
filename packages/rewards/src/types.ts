@@ -1,4 +1,4 @@
-import type { Reward } from "@prisma/client";
+import type { Reward } from "@loyaltyos/db";
 
 export type RewardRow = Reward;
 

@@ -33,7 +33,7 @@ const mockPrisma = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@prisma/client", () => ({}));
+vi.mock("@loyaltyos/db", () => ({}));
 
 let BadgesService: typeof import("../badges-service.js").BadgesService;
 

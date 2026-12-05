@@ -1,4 +1,4 @@
-import type { AdminUser } from "@prisma/client";
+import type { AdminUser } from "@loyaltyos/db";
 
 import type { TenantDb } from "./tenancy-users.js";
 

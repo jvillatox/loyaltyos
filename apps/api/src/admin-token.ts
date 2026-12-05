@@ -1,5 +1,5 @@
+import { createPrismaClient } from "@loyaltyos/db";
 import { adminRoleRank, isAdminRole } from "@loyaltyos/permissions";
-import { PrismaClient } from "@prisma/client";
 
 import { generateToken, MAX_TOKEN_DAYS } from "./lib/personal-access-token.js";
 import { resolveDefaultMembership } from "./lib/tenancy-users.js";
@@ -66,7 +66,10 @@ async function main(): Promise<void> {
   const command = process.argv[2];
   const opts = parseArgs(process.argv.slice(3));
 
-  const prisma = new PrismaClient({ log: ["warn", "error"] });
+  const prisma = createPrismaClient({
+    connectionString: process.env.MIGRATION_DATABASE_URL ?? process.env.DATABASE_URL,
+    log: ["warn", "error"],
+  });
 
   try {
     if (command === "create") {

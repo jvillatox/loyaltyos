@@ -30,7 +30,7 @@ const mockPrisma = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@prisma/client", () => ({}));
+vi.mock("@loyaltyos/db", () => ({}));
 
 let NotificationsService: typeof import("../service.js").NotificationsService;
 
