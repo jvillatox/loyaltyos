@@ -5,7 +5,7 @@
 // new one), seeds v1.7.0-style data, applies the new migration, and asserts the
 // lot/debt invariant holds on every account.
 import { execSync } from "node:child_process";
-import { cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +26,18 @@ const appsApi = join(repoRoot, "apps", "api");
 const schemaPath = join(appsApi, "prisma", "schema.prisma");
 const migrationsDir = join(appsApi, "prisma", "migrations");
 const prismaBin = join(appsApi, "node_modules", ".bin", "prisma");
+
+// Prisma 7 resolves the datasource URL and migrations dir from prisma.config.ts,
+// not --schema. The test migrates in two stages (v1.7.0 subset, then full), so a
+// single temp config reads schema/migrations from env and both stages reuse it.
+const prismaConfig = [
+  'import { defineConfig } from "prisma/config";',
+  "export default defineConfig({",
+  "  schema: process.env.MIG_SCHEMA_PATH,",
+  "  migrations: { path: process.env.MIG_MIGRATIONS_PATH },",
+  "  datasource: { url: process.env.DATABASE_URL },",
+  "});",
+].join("\n");
 
 function scratchUrl(): string {
   const url = new URL(databaseUrl!);
@@ -66,8 +78,14 @@ describe.skipIf(!databaseUrl)("points expiry migration (v1.7.0 -> lots)", () => 
       cpSync(join(migrationsDir, entry), join(tmpMigrations, entry), { recursive: true });
     }
 
-    const env = { ...process.env, DATABASE_URL: scratchUrl() };
-    execSync(`"${prismaBin}" migrate deploy --schema "${join(tmp, "schema.prisma")}"`, {
+    writeFileSync(join(tmp, "prisma.config.ts"), prismaConfig);
+    const env = {
+      ...process.env,
+      DATABASE_URL: scratchUrl(),
+      MIG_SCHEMA_PATH: join(tmp, "schema.prisma"),
+      MIG_MIGRATIONS_PATH: tmpMigrations,
+    };
+    execSync(`"${prismaBin}" migrate deploy --config "${join(tmp, "prisma.config.ts")}"`, {
       env,
       stdio: "pipe",
     });
@@ -90,7 +108,14 @@ describe.skipIf(!databaseUrl)("points expiry migration (v1.7.0 -> lots)", () => 
     await prisma.$disconnect();
 
     // 3. Apply the new migration on top of the v1.7.0 data.
-    execSync(`"${prismaBin}" migrate deploy --schema "${schemaPath}"`, { env, stdio: "pipe" });
+    execSync(`"${prismaBin}" migrate deploy --config "${join(tmp, "prisma.config.ts")}"`, {
+      env: {
+        ...env,
+        MIG_SCHEMA_PATH: schemaPath,
+        MIG_MIGRATIONS_PATH: migrationsDir,
+      },
+      stdio: "pipe",
+    });
 
     // 4. Verify the backfill produced a valid state. Lots are read directly rather
     // than through the PointAccount.lots relation: that relation is now a composite

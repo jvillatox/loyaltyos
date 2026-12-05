@@ -31,7 +31,7 @@ const APP_ROLE_PASSWORD = "tenancy_cli_app_pw";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "..", "..", "..", "..");
-const schemaPath = join(repoRoot, "apps", "api", "prisma", "schema.prisma");
+const configPath = join(repoRoot, "apps", "api", "prisma.config.ts");
 const prismaBin = join(repoRoot, "apps", "api", "node_modules", ".bin", "prisma");
 
 function scratchUrl(): string {
@@ -61,7 +61,7 @@ describe.skipIf(!databaseUrl)("production CLI scripts under RLS (PostgreSQL)", (
       .catch(() => undefined);
     await adminPrisma.$executeRawUnsafe(`CREATE DATABASE "${SCRATCH_DB}"`);
 
-    execSync(`"${prismaBin}" migrate deploy --schema "${schemaPath}"`, {
+    execSync(`"${prismaBin}" migrate deploy --config "${configPath}"`, {
       env: { ...process.env, DATABASE_URL: scratchUrl() },
       stdio: "pipe",
     });
