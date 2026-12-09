@@ -14,7 +14,7 @@
       "cache": false
     },
     "build": {
-      "dependsOn": ["^build", "^db:generate"],
+      "dependsOn": ["^build", "^db:generate", "db:generate"],
       "outputs": ["dist/**", "build/**", ".next/**"]
     },
     "dev": {
@@ -23,14 +23,14 @@
       "dependsOn": ["^db:generate"]
     },
     "lint": {
-      "dependsOn": ["^build", "^db:generate"]
+      "dependsOn": ["^build", "^db:generate", "db:generate"]
     },
     "test": {
-      "dependsOn": ["build", "^db:generate"],
+      "dependsOn": ["build", "^db:generate", "db:generate"],
       "inputs": ["src/**", "test/**", "**/*.test.*", "**/*.spec.*"]
     },
     "typecheck": {
-      "dependsOn": ["^build", "^db:generate"]
+      "dependsOn": ["^build", "^db:generate", "db:generate"]
     }
   }
 }
