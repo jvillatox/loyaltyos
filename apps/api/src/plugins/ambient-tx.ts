@@ -1,4 +1,12 @@
-import { getTenant, resolveTenantRlsMode, runWithAmbientTx } from "@loyaltyos/tenancy";
+import {
+  type AfterCommitTask,
+  getTenant,
+  resolveTenantRlsMode,
+  runDetached,
+  runWithAmbientTx,
+  runWithTenant,
+  type TenantContext,
+} from "@loyaltyos/tenancy";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import fp from "fastify-plugin";
 
@@ -45,9 +53,11 @@ const statementTimeoutMs = () => positiveIntFromEnv("TENANCY_TX_STATEMENT_TIMEOU
 const idleInTransactionTimeoutMs = () => positiveIntFromEnv("TENANCY_TX_IDLE_TIMEOUT_MS", 10_000);
 
 interface AmbientTxHandle {
+  tenant: TenantContext;
   gatingResolve: () => void;
   gatingReject: (err: unknown) => void;
   completion: Promise<void>;
+  afterCommit: AfterCommitTask[];
 }
 
 // Fastify 5 rejects reference-type request decorators (shared across requests), so
@@ -64,6 +74,7 @@ function ambientTxPluginImpl(app: FastifyInstance): void {
       done();
       return;
     }
+    const tenant = getTenant()!;
 
     let gatingResolve!: () => void;
     let gatingReject!: (err: unknown) => void;
@@ -88,6 +99,10 @@ function ambientTxPluginImpl(app: FastifyInstance): void {
       }
     };
 
+    // Work queued by runAfterCommit during the handler. Drained only after the
+    // commit succeeds (onSend); discarded when the transaction rolls back.
+    const afterCommit: AfterCommitTask[] = [];
+
     // The extension's interactive $transaction path issues set_config from the
     // ambient tenant context; we add the two backstop timeouts, then run the rest
     // of the request inside the ambient-tx scope. `finish()` (= done()) is invoked
@@ -100,14 +115,14 @@ function ambientTxPluginImpl(app: FastifyInstance): void {
         await tx.$executeRawUnsafe(
           `SET LOCAL idle_in_transaction_session_timeout = ${String(idleInTransactionTimeoutMs())}`,
         );
-        await runWithAmbientTx(tx, async () => {
+        await runWithAmbientTx(tx, afterCommit, async () => {
           finish();
           await gating;
         });
       })
       .then(() => undefined);
 
-    ambientTxHandles.set(request, { gatingResolve, gatingReject, completion });
+    ambientTxHandles.set(request, { tenant, gatingResolve, gatingReject, completion, afterCommit });
 
     // Only reached when the transaction fails before the handler starts (done()
     // not yet called); otherwise onError has already driven the rollback.
@@ -119,6 +134,14 @@ function ambientTxPluginImpl(app: FastifyInstance): void {
     if (!handle) return;
     handle.gatingResolve();
     await handle.completion;
+    // Commit succeeded: run the after-commit tasks. Fire-and-forget (not awaited)
+    // so the response is not blocked; each task handles its own errors. The tasks
+    // run after the request's tenant scope has ended and after the ambient
+    // transaction has committed, so re-establish the tenant context and clear the
+    // ambient slot — otherwise they would route onto the committed transaction.
+    for (const task of handle.afterCommit) {
+      void runWithTenant(handle.tenant, () => runDetached(task));
+    }
   });
 
   app.addHook("onError", async (request, _reply, error) => {
