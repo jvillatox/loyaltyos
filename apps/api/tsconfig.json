@@ -4,6 +4,6 @@
     "outDir": "./dist",
     "rootDir": "."
   },
-  "include": ["src", "prisma/seed.ts", "prisma.config.ts"],
+  "include": ["src", "prisma/seed.ts", "prisma.config.ts", "vitest.config.ts"],
   "exclude": ["node_modules", "dist", "src/__tests__"]
 }
