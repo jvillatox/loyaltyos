@@ -1,0 +1,137 @@
+import { getTenant, resolveTenantRlsMode, runWithAmbientTx } from "@loyaltyos/tenancy";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import fp from "fastify-plugin";
+
+import { prisma } from "../db.js";
+
+// Prototype A tenancy (docs/design/tenancy.md §6): one ambient transaction per
+// request for an opt-in set of high-volume, database-only routes. The ambient
+// transaction carries a single `set_config('app.organization_id', …, true)` issued
+// by the tenancy extension, and every query in the handler routes onto it instead
+// of wrapping itself in its own `set_config` transaction.
+
+// Opt-in route set. Each entry is reviewed to contain no external HTTP and no
+// caught DB error (P2002 / idempotency) outside a savepoint. New routes default to
+// batch-per-query; adding one here is a deliberate, reviewed decision (asserted by
+// the contract test). Routes are matched by Fastify method + resolved URL.
+export const AMBIENT_ROUTES: readonly { method: string; url: string }[] = [
+  { method: "POST", url: "/api/v1/events" },
+  { method: "GET", url: "/api/v1/members" },
+  { method: "GET", url: "/api/v1/members/:id" },
+  { method: "GET", url: "/api/v1/members/me" },
+  { method: "GET", url: "/api/v1/rewards" },
+  { method: "GET", url: "/api/v1/rewards/:id" },
+];
+
+function isAmbientRoute(request: FastifyRequest): boolean {
+  const url = request.routeOptions.url ?? "";
+  return AMBIENT_ROUTES.some((r) => r.method === request.method && r.url === url);
+}
+
+// SET LOCAL cannot take bind parameters, so both timeouts are parsed to a safe
+// integer here and inlined into the statement. These are the DB backstop that
+// bounds any ambient transaction a bug leaves open (or stalls on a forgotten
+// external call): `statement_timeout` caps a single query, and
+// `idle_in_transaction_session_timeout` caps the gap between statements.
+function positiveIntFromEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return parsed;
+}
+
+const statementTimeoutMs = () => positiveIntFromEnv("TENANCY_TX_STATEMENT_TIMEOUT_MS", 5_000);
+const idleInTransactionTimeoutMs = () => positiveIntFromEnv("TENANCY_TX_IDLE_TIMEOUT_MS", 10_000);
+
+interface AmbientTxHandle {
+  gatingResolve: () => void;
+  gatingReject: (err: unknown) => void;
+  completion: Promise<void>;
+}
+
+// Fastify 5 rejects reference-type request decorators (shared across requests), so
+// the per-request handle lives in a WeakMap keyed by the request.
+const ambientTxHandles = new WeakMap<FastifyRequest, AmbientTxHandle>();
+
+function ambientTxPluginImpl(app: FastifyInstance): void {
+  app.addHook("preHandler", (request, _reply, done) => {
+    if (resolveTenantRlsMode() === "off") {
+      done();
+      return;
+    }
+    if (!getTenant() || !isAmbientRoute(request)) {
+      done();
+      return;
+    }
+
+    let gatingResolve!: () => void;
+    let gatingReject!: (err: unknown) => void;
+    const gating = new Promise<void>((resolve, reject) => {
+      gatingResolve = resolve;
+      gatingReject = reject;
+    });
+
+    // `done` may only be called once; the transaction can settle before the
+    // handler starts (open failure) or after (rollback), so guard both.
+    let settled = false;
+    const finish = () => {
+      if (!settled) {
+        settled = true;
+        done();
+      }
+    };
+    const fail = (err: unknown) => {
+      if (!settled) {
+        settled = true;
+        done(err as Error);
+      }
+    };
+
+    // The extension's interactive $transaction path issues set_config from the
+    // ambient tenant context; we add the two backstop timeouts, then run the rest
+    // of the request inside the ambient-tx scope. `finish()` (= done()) is invoked
+    // synchronously inside runWithAmbientTx so the AsyncLocalStorage context
+    // propagates to the handler, then `await gating` keeps the transaction open
+    // until onSend (commit) or onError (rollback).
+    const completion = prisma
+      .$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = ${String(statementTimeoutMs())}`);
+        await tx.$executeRawUnsafe(
+          `SET LOCAL idle_in_transaction_session_timeout = ${String(idleInTransactionTimeoutMs())}`,
+        );
+        await runWithAmbientTx(tx, async () => {
+          finish();
+          await gating;
+        });
+      })
+      .then(() => undefined);
+
+    ambientTxHandles.set(request, { gatingResolve, gatingReject, completion });
+
+    // Only reached when the transaction fails before the handler starts (done()
+    // not yet called); otherwise onError has already driven the rollback.
+    completion.catch(fail);
+  });
+
+  app.addHook("onSend", async (request) => {
+    const handle = ambientTxHandles.get(request);
+    if (!handle) return;
+    handle.gatingResolve();
+    await handle.completion;
+  });
+
+  app.addHook("onError", async (request, _reply, error) => {
+    const handle = ambientTxHandles.get(request);
+    if (!handle) return;
+    handle.gatingReject(error);
+    try {
+      await handle.completion;
+    } catch {
+      // The rollback error is the original `error`; it is already in flight.
+    }
+  });
+}
+
+export const ambientTxPlugin = fp(ambientTxPluginImpl, { name: "ambient-tx" });
+export default ambientTxPlugin;

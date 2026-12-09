@@ -2,6 +2,7 @@ import { BadgesService, TiersService } from "@loyaltyos/badges";
 import { CampaignsService } from "@loyaltyos/campaigns";
 import { deriveOrganizationId, PointsService } from "@loyaltyos/core";
 import type { Prisma } from "@loyaltyos/db";
+import { runDetached } from "@loyaltyos/tenancy";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 
@@ -107,15 +108,18 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
       // If the event is for a member and represents points-earning activity,
       // process it through the points engine
       if (body.memberId) {
-        // Update lastActiveAt (fire-and-forget — don't block the event)
-        void prisma.member
-          .update({
-            where: { id: body.memberId },
-            data: { lastActiveAt: new Date() },
-          })
-          .catch(() => {
+        // Update lastActiveAt (fire-and-forget — don't block the event). Detached
+        // so the write does not target the ambient transaction after it commits.
+        void runDetached(async () => {
+          try {
+            await prisma.member.update({
+              where: { id: body.memberId },
+              data: { lastActiveAt: new Date() },
+            });
+          } catch {
             /* best-effort */
-          });
+          }
+        });
 
         try {
           // For "purchase" events, earn points
@@ -172,32 +176,39 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
                 },
               });
 
-              // Fire notification trigger (fire-and-forget)
-              void triggerNotification("points.earned", body.memberId, programId, {
-                points: result.amount,
-                balance: result.balanceAfter,
-                amount,
-                transactionId: result.transactionId,
-              });
+              // Fire notification trigger (fire-and-forget); detached so it does
+              // not target the ambient transaction after it commits.
+              void runDetached(() =>
+                triggerNotification("points.earned", body.memberId!, programId, {
+                  points: result.amount,
+                  balance: result.balanceAfter,
+                  amount,
+                  transactionId: result.transactionId,
+                }),
+              );
 
-              // Evaluate tier changes (fire-and-forget)
-              void (async () => {
+              // Evaluate tier changes (fire-and-forget); detached so post-response
+              // work does not target the committed ambient transaction.
+              void runDetached(async () => {
                 try {
                   const tierResult = await tiers.evaluateMember(body.memberId!, programId);
                   if (tierResult.changed && tierResult.direction === "upgrade") {
-                    void triggerNotification("tier.changed", body.memberId!, programId, {
-                      previousTier: tierResult.previousTier?.name,
-                      currentTier: tierResult.currentTier?.name,
-                      direction: "upgrade",
-                    });
+                    void runDetached(() =>
+                      triggerNotification("tier.changed", body.memberId!, programId, {
+                        previousTier: tierResult.previousTier?.name,
+                        currentTier: tierResult.currentTier?.name,
+                        direction: "upgrade",
+                      }),
+                    );
                   }
                 } catch (err) {
                   console.error("[Tiers] Evaluation failed:", err);
                 }
-              })();
+              });
 
-              // Evaluate badges for this event (fire-and-forget)
-              void (async () => {
+              // Evaluate badges for this event (fire-and-forget); detached so
+              // post-response work does not target the committed ambient transaction.
+              void runDetached(async () => {
                 try {
                   const badgeResult = await badges.evaluateOnEvent({
                     type: body.type,
@@ -207,16 +218,18 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
                     payload: body.payload,
                   });
                   for (const unlocked of badgeResult.unlocked) {
-                    void triggerNotification("badge.unlocked", body.memberId!, programId, {
-                      badgeId: unlocked.id,
-                      badgeName: unlocked.name,
-                      badgeType: unlocked.type,
-                    });
+                    void runDetached(() =>
+                      triggerNotification("badge.unlocked", body.memberId!, programId, {
+                        badgeId: unlocked.id,
+                        badgeName: unlocked.name,
+                        badgeType: unlocked.type,
+                      }),
+                    );
                   }
                 } catch (err) {
                   console.error("[Badges] Evaluation failed:", err);
                 }
-              })();
+              });
 
               return reply.status(201).send({
                 data: { event, earnResult: result, appliedCampaigns },
@@ -240,12 +253,15 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
               data: { processed: true, processedAt: new Date() },
             });
 
-            // Fire notification trigger (fire-and-forget)
-            void triggerNotification("registration", body.memberId, programId, {
-              bonus,
-              points: result.amount,
-              balance: result.balanceAfter,
-            });
+            // Fire notification trigger (fire-and-forget); detached so it does
+            // not target the ambient transaction after it commits.
+            void runDetached(() =>
+              triggerNotification("registration", body.memberId!, programId, {
+                bonus,
+                points: result.amount,
+                balance: result.balanceAfter,
+              }),
+            );
 
             return reply.status(201).send({ data: { event, earnResult: result } });
           }

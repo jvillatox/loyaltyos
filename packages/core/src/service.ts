@@ -904,16 +904,20 @@ export class PointsService {
   /**
    * Finds or creates the member's account. Runs outside the ledger transaction:
    * a unique violation would abort a PostgreSQL transaction, so a concurrent
-   * first-time create is resolved here by reading the winner's row.
+   * first-time create is resolved here by reading the winner's row. The create is
+   * itself wrapped in a `$transaction` so that, under an ambient transaction
+   * (prototype A), it nests as a SAVEPOINT instead of aborting the whole request.
    */
   private async ensureAccount(memberId: string, programId: string) {
     const existing = await this.repo.findAccount(memberId, programId);
     if (existing) return existing;
     const organizationId = await deriveOrganizationId(this.prisma, programId);
     try {
-      return await this.prisma.pointAccount.create({
-        data: { memberId, programId, organizationId },
-      });
+      return await this.prisma.$transaction(async (db) =>
+        db.pointAccount.create({
+          data: { memberId, programId, organizationId },
+        }),
+      );
     } catch (err) {
       if (!isUniqueViolation(err)) throw err;
       const winner = await this.repo.findAccount(memberId, programId);

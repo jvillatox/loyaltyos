@@ -19,6 +19,7 @@ import { errorHandler } from "./lib/error-handler.js";
 import { buildRateLimitKey } from "./lib/rate-limit-key.js";
 import { adminRbacPlugin } from "./plugins/admin-rbac.js";
 import { adminSessionGuard } from "./plugins/admin-session-guard.js";
+import { ambientTxPlugin } from "./plugins/ambient-tx.js";
 import { authPlugin } from "./plugins/auth.js";
 import { routePolicyPlugin } from "./plugins/route-policy.js";
 import { adminAiRoutes } from "./routes/admin/ai.js";
@@ -235,6 +236,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
 
   // Custom plugins
   await app.register(authPlugin);
+  await app.register(ambientTxPlugin);
   await app.register(routePolicyPlugin);
   await app.register(adminSessionGuard);
   await app.register(adminRbacPlugin);

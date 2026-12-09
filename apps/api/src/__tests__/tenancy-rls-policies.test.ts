@@ -156,12 +156,12 @@ describe("assertEnforceReady", () => {
   it("throws naming both missing conditions when neither is satisfied", () => {
     const message = failureMessage({ sweepsOrgScoped: false, benchmarkPassed: false });
     expect(message).toMatch(/WORKER_SWEEPS_ORG_SCOPED=true \(PR 11\)/);
-    expect(message).toMatch(/ENFORCE_BENCHMARK_PASSED=true \(PR 13 benchmark\)/);
+    expect(message).toMatch(/ENFORCE_BENCHMARK_PASSED=true \(PR 14 benchmark\)/);
   });
 
   it("names only the missing benchmark once sweeps are org-scoped", () => {
     const message = failureMessage({ sweepsOrgScoped: true, benchmarkPassed: false });
-    expect(message).toMatch(/ENFORCE_BENCHMARK_PASSED=true \(PR 13 benchmark\)/);
+    expect(message).toMatch(/ENFORCE_BENCHMARK_PASSED=true \(PR 14 benchmark\)/);
     expect(message).not.toMatch(/WORKER_SWEEPS_ORG_SCOPED/);
   });
 

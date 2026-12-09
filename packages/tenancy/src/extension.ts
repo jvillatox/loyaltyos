@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@loyaltyos/db";
 import { Prisma } from "@loyaltyos/db";
 
-import { getTenant } from "./context.js";
+import { getAmbientTx, getTenant } from "./context.js";
 import { TenantContextMissing } from "./errors.js";
 import type { TenantRlsMode } from "./mode.js";
 
@@ -33,6 +33,34 @@ type PrismaTx = Prisma.TransactionClient;
 // commit/rollback, which is what makes it safe across a shared connection pool.
 const setContext = (organizationId: string) =>
   Prisma.sql`SELECT set_config('app.organization_id', ${organizationId}, true)`;
+
+// Executes a model operation directly on the ambient transaction client
+// (prototype A, docs/design/tenancy.md §6). `model` arrives from `$allOperations`
+// in PascalCase ("Member") while the transaction client exposes camelCase model
+// delegates ("member"), so lower-case the first letter to find the delegate.
+function runOnAmbientModel(tx: PrismaTx, model: string, operation: string, args: unknown): unknown {
+  const delegateKey = model.charAt(0).toLowerCase() + model.slice(1);
+  const delegate = (tx as unknown as Record<string, unknown>)[delegateKey];
+  const method = (delegate as Record<string, unknown>)[operation];
+  return (method as (...a: unknown[]) => unknown).apply(delegate, [args]);
+}
+
+// Executes a raw query on the ambient transaction client. The extension hook
+// `args` is a `RawQueryArgs` — either a `Sql` object (safe `$queryRaw`/`$executeRaw`
+// with `Prisma.sql`/template) or a `[query, ...values]` tuple (the `Unsafe` call
+// shape). Route each to the matching transaction-client method so a plain-string
+// query is not mis-parsed as a `TemplateStringsArray`.
+function runAmbientRaw(tx: PrismaTx, method: "$queryRaw" | "$executeRaw", args: unknown): unknown {
+  const txAny = tx as unknown as Record<string, unknown>;
+  if (Array.isArray(args)) {
+    const unsafe = txAny[method === "$queryRaw" ? "$queryRawUnsafe" : "$executeRawUnsafe"] as (
+      ...a: unknown[]
+    ) => unknown;
+    return unsafe.apply(tx, args);
+  }
+  const fn = txAny[method] as (...a: unknown[]) => unknown;
+  return fn.call(tx, args);
+}
 
 // Wraps a Prisma client so that every tenant-scoped query carries the current
 // tenant context as a transaction-local GUC (docs/design/tenancy.md §2.2):
@@ -143,6 +171,9 @@ export function createTenantPrismaClient<T extends PrismaClient>(
       $allModels: {
         async $allOperations({ model, operation, args, query }) {
           if (!isActive()) return query(args);
+          const ambientTx = getAmbientTx();
+          if (ambientTx)
+            return runOnAmbientModel(ambientTx, String(model), String(operation), args);
           const modelName = String(model);
           if (!getTenant()) {
             guardModel(modelName, String(operation));
@@ -153,6 +184,8 @@ export function createTenantPrismaClient<T extends PrismaClient>(
       },
       async $queryRaw({ args, query }) {
         if (!isActive()) return query(args);
+        const ambientTx = getAmbientTx();
+        if (ambientTx) return runAmbientRaw(ambientTx, "$queryRaw", args);
         if (!getTenant()) {
           guardMissingContext("$queryRaw", "$queryRaw");
           return query(args);
@@ -161,6 +194,8 @@ export function createTenantPrismaClient<T extends PrismaClient>(
       },
       async $executeRaw({ args, query }) {
         if (!isActive()) return query(args);
+        const ambientTx = getAmbientTx();
+        if (ambientTx) return runAmbientRaw(ambientTx, "$executeRaw", args);
         if (!getTenant()) {
           guardMissingContext("$executeRaw", "$executeRaw");
           return query(args);
@@ -175,6 +210,17 @@ export function createTenantPrismaClient<T extends PrismaClient>(
         const rest = args as unknown[];
         if (!isActive()) {
           return run(...rest);
+        }
+
+        // Inside an ambient transaction (prototype A): nest the interactive
+        // transaction as a SAVEPOINT (Prisma 7.5+) instead of opening a second
+        // connection. The ledger uses this to stay atomic per operation. The
+        // batch form is not used under an ambient tx — those promises are already
+        // bound to it — so only the interactive callback is routed here.
+        const ambientTx = getAmbientTx();
+        if (ambientTx) {
+          const fn = rest[0] as (tx: PrismaTx) => Promise<unknown>;
+          return (ambientTx.$transaction as (...a: unknown[]) => Promise<unknown>)(fn, rest[1]);
         }
 
         const ctx = getTenant();

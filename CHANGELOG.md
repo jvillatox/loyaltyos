@@ -35,6 +35,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value), so a lost `?schema=`-style behavior is visible instead of surfacing only
   after a migration.
 
+### Added
+
+- **Prototype A tenancy (opt-in ambient transaction + native savepoints).** An
+  opt-in set of high-volume, database-only routes (`POST /events`, member and
+  reward reads) now runs each request inside a single ambient transaction with one
+  `set_config('app.organization_id', …, true)` issued once, instead of wrapping
+  every query in its own `set_config` batch. The points ledger's `$transaction`
+  nests as a native `SAVEPOINT` (Prisma 7.5+), so idempotency `P2002` catches keep
+  working. Off by default (`TENANCY_RLS=off` is a pure pass-through); the ambient
+  path is bounded by `statement_timeout` / `idle_in_transaction_session_timeout`
+  backstops and the route set is pinned by a contract test. `ENFORCE_BENCHMARK_PASSED`
+  flips only once the PR 14 benchmark meets its targets. No user-facing change.
+
 ### Upgrade notes
 
 1. **Operators must rebuild the image.** The generated client is no longer
