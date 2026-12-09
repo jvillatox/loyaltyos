@@ -7,17 +7,24 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // Capture the adapter construction without spinning up a live Postgres
 // connection: `createPrismaClient` only stores the adapter, it does not connect
 // until the first query.
-const { PrismaPgMock, getCapturedConfig } = vi.hoisted(() => {
+const { PrismaPgMock, getCapturedConfig, getCapturedOptions } = vi.hoisted(() => {
   let captured: unknown;
-  const PrismaPgMock = vi.fn((config: unknown) => {
+  let capturedOptions: unknown;
+  const PrismaPgMock = vi.fn((config: unknown, options: unknown) => {
     captured = config;
+    capturedOptions = options;
     return {
       provider: "postgres",
       adapterName: "mock-pg",
       config,
+      options,
     };
   });
-  return { PrismaPgMock, getCapturedConfig: () => captured };
+  return {
+    PrismaPgMock,
+    getCapturedConfig: () => captured,
+    getCapturedOptions: () => capturedOptions,
+  };
 });
 
 vi.mock("@prisma/adapter-pg", () => ({
@@ -71,7 +78,7 @@ describe("createPrismaClient", () => {
     expect(lastPoolConfig().max).toBe(7);
   });
 
-  it("defaults the connection timeout to 10 s (Prisma 5 pool_timeout)", () => {
+  it("defaults the pool acquire timeout to 10 s (Prisma 5 pool_timeout)", () => {
     createPrismaClient({ connectionString: CONNECTION_STRING });
 
     expect(lastPoolConfig().connectionTimeoutMillis).toBe(10_000);
@@ -146,6 +153,132 @@ describe("createPrismaClient", () => {
     });
 
     expect(lastPoolConfig().ssl).toEqual({ rejectUnauthorized: false });
+  });
+
+  it("decouples connect_timeout (5 s default) from pool_timeout via a custom client", () => {
+    createPrismaClient({
+      connectionString: `${CONNECTION_STRING}?connect_timeout=3&pool_timeout=15`,
+    });
+
+    const config = lastPoolConfig();
+    // The pool-level knob stays `pool_timeout` (acquire timeout)…
+    expect(config.connectionTimeoutMillis).toBe(15_000);
+    expect(typeof config.Client).toBe("function");
+
+    // …while the custom client pins the per-connection connect timeout to
+    // `connect_timeout`, independent of the acquire timeout above.
+    const ClientClass = config.Client as new (c?: Record<string, unknown>) => {
+      _connectionTimeoutMillis: number;
+    };
+    const client = new ClientClass({ connectionTimeoutMillis: 15_000 });
+    expect(client._connectionTimeoutMillis).toBe(3_000);
+  });
+
+  it("maps schema to a quoted search_path in options", () => {
+    createPrismaClient({ connectionString: `${CONNECTION_STRING}?schema=otro` });
+
+    expect(lastPoolConfig().options).toBe('-c search_path="otro"');
+  });
+
+  it("passes schema to the adapter so Prisma qualifies table names", () => {
+    createPrismaClient({ connectionString: `${CONNECTION_STRING}?schema=otro` });
+
+    expect(getCapturedOptions()).toEqual({ schema: "otro" });
+  });
+
+  it("omits the adapter schema option when no schema is given", () => {
+    createPrismaClient({ connectionString: CONNECTION_STRING });
+
+    expect(getCapturedOptions()).toBeUndefined();
+  });
+
+  it("quotes a comma-separated schema list in search_path", () => {
+    createPrismaClient({ connectionString: `${CONNECTION_STRING}?schema=public,otro` });
+
+    expect(lastPoolConfig().options).toBe('-c search_path="public","otro"');
+  });
+
+  it("appends search_path after user-supplied options", () => {
+    createPrismaClient({
+      connectionString: `${CONNECTION_STRING}?options=-c%20statement_timeout%3D1000&schema=otro`,
+    });
+
+    expect(lastPoolConfig().options).toBe('-c statement_timeout=1000 -c search_path="otro"');
+  });
+
+  it("passes application_name through to the connection", () => {
+    createPrismaClient({
+      connectionString: `${CONNECTION_STRING}?application_name=myapp`,
+    });
+
+    expect(lastPoolConfig().application_name).toBe("myapp");
+  });
+
+  it("passes statement_timeout through as a number (milliseconds)", () => {
+    createPrismaClient({
+      connectionString: `${CONNECTION_STRING}?statement_timeout=5000`,
+    });
+
+    expect(lastPoolConfig().statement_timeout).toBe(5000);
+  });
+
+  it("treats a host starting with / as a unix socket path (Cloud SQL)", () => {
+    createPrismaClient({
+      connectionString: "postgresql://app:secret@/loyaltyos?host=/cloudsql/proj:region:inst",
+    });
+
+    const config = lastPoolConfig();
+    expect(config.host).toBe("/cloudsql/proj:region:inst");
+    expect(config.port).toBeUndefined();
+  });
+
+  it("warns about unsupported parameters without leaking their values", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    try {
+      createPrismaClient({
+        connectionString: `${CONNECTION_STRING}?secret_password=hunter2secret&unknown_param=1`,
+      });
+
+      const messages = warn.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(messages).toContain("secret_password");
+      expect(messages).toContain("unknown_param");
+      expect(messages).not.toContain("hunter2secret");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("warns with a PgBouncer hint for pgbouncer=true", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    try {
+      createPrismaClient({ connectionString: `${CONNECTION_STRING}?pgbouncer=true` });
+
+      const messages = warn.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(messages).toContain("pgbouncer");
+      expect(messages).toContain("transaction mode");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("warns with a hint for sslidentity/sslca/sslpassword", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    try {
+      createPrismaClient({
+        connectionString: `${CONNECTION_STRING}?sslidentity=/x.pem&sslca=/ca.pem&sslpassword=pw`,
+      });
+
+      const messages = warn.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(messages).toContain("sslidentity");
+      expect(messages).toContain("sslca");
+      expect(messages).toContain("sslpassword");
+      expect(messages).toContain("sslcert/sslkey/sslrootcert");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("throws when neither a connection string nor DATABASE_URL is set", () => {

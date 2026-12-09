@@ -15,14 +15,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   datasource URL now comes from `prisma.config.ts` (`url`/`binaryTargets` are gone
   from `schema.prisma`). No user-facing behavior change.
 
-- **Prisma 5 pool and SSL semantics preserved through the driver adapter.** The
-  connection string is decomposed into a full `pg.Pool` config so existing URLs
-  keep working exactly as before: `connection_limit` → pool `max` (default
-  `num_cpus * 2 + 1`), `pool_timeout` → `connectionTimeoutMillis` (default 10 s,
-  `0` disables the wait), a 10 s idle timeout, and `sslmode` interpreted with
-  libpq semantics (`require`/`prefer` = SSL without certificate verification, for
-  RDS/Cloud SQL); use `sslmode=verify-full` or `sslaccept=strict` for full
-  certificate verification.
+- **Prisma 5 connection-string parameters preserved through the driver adapter.**
+  The connection string is decomposed into a full `pg.Pool` config so existing
+  URLs keep working exactly as before: `connection_limit` → pool `max` (default
+  `num_cpus * 2 + 1`), `pool_timeout` → acquire timeout (default 10 s, `0`
+  disables the wait), `connect_timeout` → per-connection connect timeout (default
+  5 s, decoupled from the acquire timeout), a 10 s idle timeout, `schema` →
+  `search_path` plus the schema Prisma qualifies table names with, and
+  `options`/`application_name`/`statement_timeout` passed through as-is. A `host`
+  beginning with `/` is treated as a Unix socket path (Cloud SQL). `sslmode` is
+  interpreted with libpq semantics (`require`/`prefer` = SSL without certificate
+  verification, for RDS/Cloud SQL); use `sslmode=verify-full` or `sslaccept=strict`
+  for full certificate verification.
+
+- **Unsupported URL parameters now warn at startup instead of being dropped
+  silently.** `pgbouncer`, `socket_timeout`, `sslidentity`, `sslca`, `sslpassword`,
+  and any other unrecognized parameter have no `pg`/driver-adapter equivalent and
+  are ignored — but the client logs a warning naming the parameter (never its
+  value), so a lost `?schema=`-style behavior is visible instead of surfacing only
+  after a migration.
 
 ### Upgrade notes
 
@@ -38,6 +49,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    (encrypt without verifying the certificate) so RDS/Cloud SQL connections are
    unaffected; set `sslmode=verify-full` or `sslaccept=strict` to require full
    certificate verification.
+
+3. **Supported connection-string parameters.** `schema`, `connect_timeout`,
+   `pool_timeout`, `connection_limit`, `options`, `application_name`,
+   `statement_timeout`, `sslmode`, `sslcert`, `sslkey`, `sslrootcert`, and
+   `sslaccept` are honored. `pgbouncer`, `socket_timeout`, `sslidentity`, `sslca`,
+   and `sslpassword` are **not** supported and now emit a startup warning (they are
+   ignored). For PgBouncer in transaction mode, no flag is needed: the driver
+   adapter uses unnamed prepared statements and works with PgBouncer ≥ 1.21
+   (`max_prepared_statements` > 0); omit `pgbouncer=true`.
 
 ## [1.10.0] - 2026-12-03
 
