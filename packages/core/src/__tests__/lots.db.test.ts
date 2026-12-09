@@ -243,6 +243,10 @@ describe.skipIf(!databaseUrl)("PointLot behaviour (PostgreSQL)", () => {
     expect(coexisting.errors.some((e) => e.startsWith("Debt invariant mismatch"))).toBe(true);
   });
 
+  // 20 sequential iterations, each creating a fresh program/member/account and
+  // serializing two concurrent redeems on the account row lock. This is slow by
+  // design; after the Prisma 7 + driver-adapter upgrade it can exceed the default
+  // 5 s test timeout under CI load, so it gets a generous one.
   it("serializes concurrent redeems across 20 consecutive runs", async () => {
     const svc = new PointsService(prisma);
     for (let i = 0; i < 20; i++) {
@@ -259,7 +263,7 @@ describe.skipIf(!databaseUrl)("PointLot behaviour (PostgreSQL)", () => {
       expect(s.balance).toBe(0);
       expect(s.totalRemaining).toBe(0);
     }
-  });
+  }, 30_000);
 
   it("rejects rows that violate PointLot and debt CHECK constraints", async () => {
     const ids = await newMember();
