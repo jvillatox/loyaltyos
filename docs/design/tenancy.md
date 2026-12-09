@@ -588,7 +588,7 @@ toward Postgres (TCP proxy).
 | ---------------------------------------- | --------------------- | -------------------- | ----------------------- | ---------------------- |
 | off (baseline)                           | 58.93 / 135.69 ms     | 118.52 / 222.73 ms   | —                       | —                      |
 | batch-per-query (shipped, `enforce`)     | 113.97 / 236.19 ms    | 258.11 / 507.73 ms   | +93 % / +74 %           | +118 % / +128 %        |
-| A — transaction-per-request + savepoints | PENDING (benchmark)   | PENDING (benchmark)  | PENDING                 | PENDING                |
+| A — transaction-per-request + savepoints | — (not re-measured)   | 186.05 / 335.75 ms   | —                       | +67 % / +61 %          |
 | C — app-layer filter (no `set_config`)   | 83.43 / 169.73 ms     | 132.97 / 262.40 ms   | +42 % / +25 %           | +12 % / +18 %          |
 | C + RLS on sensitive tables              | 100.80 / 190.38 ms    | 153.75 / 253.92 ms   | +71 % / +40 %           | +30 % / +14 %          |
 
@@ -606,9 +606,12 @@ buildable: one ambient transaction per request, `set_config('app.organization_id
 `SAVEPOINT`/`RELEASE`/`ROLLBACK TO SAVEPOINT` — so the P2002 idempotency catches
 keep working, and the `FOR UPDATE` lock stays on the same connection. This removes
 the per-query `set_config` + `BEGIN`/`COMMIT` wrapper entirely without sacrificing
-the RLS backstop. The benchmark numbers for this row are PENDING: the k6 harness
-(`apps/api/benchmark/events.js`) runs `POST /events` under the §6 conditions and
-fills in the table before `ENFORCE_BENCHMARK_PASSED` is evaluated.
+the RLS backstop. **Measured (PR 14, 2026-12-09) — the mechanism is correct but
+fails the flip criterion** (see the benchmark-results block below): p95
+186.05 / 335.75 ms at 1 ms latency (+67 % / +61 % over the same-session `off`
+baseline), throughput 65.93 / 69.09 req/s (60 % / 59 % of `off`), and API CPU
+15.14 / 13.91 ms/req (+106 % / +61 %). `ENFORCE_BENCHMARK_PASSED` stays `false`;
+the fallback is prototype C + RLS (the plan-B issue).
 
 **How prototype A works.**
 
@@ -646,6 +649,38 @@ idle_in_transaction_session_timeout` bound any ambient transaction a bug leaves
   and the ambient transaction opens only when tenant context exists. `audit` and
   `off` observe at the application layer; only `enforce` installs RLS policies.
 
+**Benchmark results (PR 14, 2026-12-09).** Run against the compiled bundle
+(`NODE_ENV=production`, `LOG_LEVEL=warn`) as the `loyaltyos_app` role through the
+1 ms one-way TCP latency proxy (`:5434 → :5432`), `connection_limit=20`, 50
+round-robin members, C10 and C20 closed-loop (`apps/api/benchmark/events.js`).
+`off` and `audit` measured back-to-back in the same session; `off` is the
+same-session baseline the flip criterion compares against.
+
+| Mode                  | C10 p50 / p95 / p99 (ms) | C20 p50 / p95 / p99 (ms) | Throughput C10 / C20 (req/s) | CPU/req C10 / C20 (ms) |
+| --------------------- | ------------------------ | ------------------------ | ---------------------------- | ---------------------- |
+| `off` (baseline)      | 91.08 / 111.63 / 140.93  | 176.79 / 208.02 / 254.71 | 108.998 / 117.39             | 7.34 / 8.66            |
+| `audit` (prototype A) | 153.41 / 186.05 / 217.86 | 282.67 / 335.75 / —      | 65.93 / 69.09                | 15.14 / 13.91          |
+
+**Flip-criterion evaluation (all four must pass; all four fail).**
+
+| Criterion                    | Threshold        | C10 (vs off)      | C20 (vs off)      | Result |
+| ---------------------------- | ---------------- | ----------------- | ----------------- | ------ |
+| p95 vs `off`                 | ≤ +15 %          | 186.05 ms (+67 %) | 335.75 ms (+61 %) | FAIL   |
+| absolute p95 at 1 ms         | < 150 ms         | 186.05 ms         | 335.75 ms         | FAIL   |
+| throughput at saturation     | ≥ ~85 % of `off` | 65.93 (60.5 %)    | 69.09 (58.9 %)    | FAIL   |
+| API CPU per request vs `off` | ≤ +15 %          | 15.14 ms (+106 %) | 13.91 ms (+61 %)  | FAIL   |
+
+The `off` baseline is unchanged (the ambient plugin is inert in `off` mode), so
+there is no regression to gate; the mechanism simply does not meet the budget at
+1 ms latency. Statement-level logging showed a single request issuing ~86
+statements: the ambient transaction holds one connection open for the whole
+request and serializes every statement on it, which at 1 ms round-trip latency
+dominates the round-trips saved by removing the per-query `set_config` +
+`BEGIN`/`COMMIT` wrapper. The mechanism is correct (one `set_config`, real
+`SAVEPOINT`s, P2002 idempotency preserved, `off` mode a no-op), so the code stays
+as a gated, opt-in path; it is not approved for `enforce`. **Decision: keep
+`ENFORCE_BENCHMARK_PASSED = false` and open the plan-B issue (prototype C + RLS).**
+
 **C (app-layer filter) — cheap but forfeits the database backstop.** A Prisma
 extension injects `organizationId` into the `where` of every read/update/delete
 and the `data` of every create on the §3.1 tables, with no `set_config`. It is
@@ -676,21 +711,19 @@ in production**. The mechanism is implemented and gated behind `TENANCY_RLS`
 (default `off`, a no-op); it is the only one that enforces isolation at the
 database layer across all 35 tenant tables (including the raw `FOR UPDATE`
 reads, which respect RLS), but its +74–128 % p95 overhead fails the budget.
-Flipping `enforce` in production is therefore blocked on two conditions:
+Flipping `enforce` in production was gated on two conditions, both now resolved:
 
 1. the **Prisma upgrade** (§7 PR 13) landing nested `tx.$transaction` savepoints
-   (v7.5.0) — the mechanism that removes the per-query wrapper without
-   sacrificing RLS (prototype A) — or confirming the Rust-free query compiler
-   preserves `AsyncLocalStorage` through the driver adapter (reopening
-   prototype B); and
-2. the **RLS benchmark** (§7 PR 14) passing — **+15 % p95 AND absolute
-   p95 < 150 ms at 1 ms latency**, plus **throughput (req/s at saturation)
-   and API CPU within budget** (CPU is cost in Cloud), flipping
-   `ENFORCE_BENCHMARK_PASSED`.
+   (v7.5.0) — which let prototype A be built; and
+2. the **RLS benchmark** (§7 PR 14) — which **failed** for prototype A
+   (+67 % / +61 % p95, throughput 60 % / 59 % of `off`, CPU +106 % / +61 %), so
+   `ENFORCE_BENCHMARK_PASSED` stays `false`.
 
-Until both hold, the only shipped mode is `off`. C and C+RLS are benchmark-only
-and are not candidates for shipping: C forfeits the database backstop entirely,
-and C+RLS covers only 7 of 35 tables.
+Prototype A is correct but too slow at 1 ms latency, so the enforcement path
+falls back to **plan B: prototype C + RLS on sensitive tables** (app-layer filter
+plus a database backstop on the seven customer/ledger tables; +30 % / +14 % p95
+at 1 ms in the §6 table). Until plan B lands, the only shipped mode is `off`. C
+alone is benchmark-only (it forfeits the database backstop entirely).
 
 **Other risks.** Backfill on large tables (`PointTransaction`) must be batched
 and resumable. The composite FK adds a constraint check on writes — measured in
