@@ -1,8 +1,9 @@
-export type { TenantContext } from "./context.js";
+export type { AfterCommitTask, TenantContext } from "./context.js";
 export {
   getAmbientTx,
   getTenant,
   requireTenant,
+  runAfterCommit,
   runDetached,
   runWithAmbientTx,
   runWithTenant,

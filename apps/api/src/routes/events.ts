@@ -2,7 +2,7 @@ import { BadgesService, TiersService } from "@loyaltyos/badges";
 import { CampaignsService } from "@loyaltyos/campaigns";
 import { deriveOrganizationId, PointsService } from "@loyaltyos/core";
 import type { Prisma } from "@loyaltyos/db";
-import { runDetached } from "@loyaltyos/tenancy";
+import { runAfterCommit } from "@loyaltyos/tenancy";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 
@@ -108,9 +108,9 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
       // If the event is for a member and represents points-earning activity,
       // process it through the points engine
       if (body.memberId) {
-        // Update lastActiveAt (fire-and-forget — don't block the event). Detached
-        // so the write does not target the ambient transaction after it commits.
-        void runDetached(async () => {
+        // Update lastActiveAt after the request commits (fire-and-forget — don't
+        // block the event); queued so it only runs if the commit succeeds.
+        runAfterCommit(async () => {
           try {
             await prisma.member.update({
               where: { id: body.memberId },
@@ -176,9 +176,10 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
                 },
               });
 
-              // Fire notification trigger (fire-and-forget); detached so it does
-              // not target the ambient transaction after it commits.
-              void runDetached(() =>
+              // Fire the notification after the commit succeeds (fire-and-forget);
+              // on rollback it is discarded so we never report points that were not
+              // actually written.
+              runAfterCommit(() =>
                 triggerNotification("points.earned", body.memberId!, programId, {
                   points: result.amount,
                   balance: result.balanceAfter,
@@ -187,13 +188,13 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
                 }),
               );
 
-              // Evaluate tier changes (fire-and-forget); detached so post-response
-              // work does not target the committed ambient transaction.
-              void runDetached(async () => {
+              // Evaluate tier changes after the commit succeeds, so the evaluation
+              // reads the just-written points (fire-and-forget).
+              runAfterCommit(async () => {
                 try {
                   const tierResult = await tiers.evaluateMember(body.memberId!, programId);
                   if (tierResult.changed && tierResult.direction === "upgrade") {
-                    void runDetached(() =>
+                    runAfterCommit(() =>
                       triggerNotification("tier.changed", body.memberId!, programId, {
                         previousTier: tierResult.previousTier?.name,
                         currentTier: tierResult.currentTier?.name,
@@ -206,9 +207,9 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
                 }
               });
 
-              // Evaluate badges for this event (fire-and-forget); detached so
-              // post-response work does not target the committed ambient transaction.
-              void runDetached(async () => {
+              // Evaluate badges for this event after the commit succeeds, so the
+              // evaluation reads the just-written points (fire-and-forget).
+              runAfterCommit(async () => {
                 try {
                   const badgeResult = await badges.evaluateOnEvent({
                     type: body.type,
@@ -218,7 +219,7 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
                     payload: body.payload,
                   });
                   for (const unlocked of badgeResult.unlocked) {
-                    void runDetached(() =>
+                    runAfterCommit(() =>
                       triggerNotification("badge.unlocked", body.memberId!, programId, {
                         badgeId: unlocked.id,
                         badgeName: unlocked.name,
@@ -253,9 +254,8 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
               data: { processed: true, processedAt: new Date() },
             });
 
-            // Fire notification trigger (fire-and-forget); detached so it does
-            // not target the ambient transaction after it commits.
-            void runDetached(() =>
+            // Fire the notification after the commit succeeds (fire-and-forget).
+            runAfterCommit(() =>
               triggerNotification("registration", body.memberId!, programId, {
                 bonus,
                 points: result.amount,

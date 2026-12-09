@@ -1,6 +1,15 @@
-import { afterEach, describe, expect, it } from "vitest";
+import type { Prisma } from "@loyaltyos/db";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { getTenant, requireTenant, runWithTenant } from "../context.js";
+import {
+  getAmbientTx,
+  getTenant,
+  requireTenant,
+  runAfterCommit,
+  runDetached,
+  runWithAmbientTx,
+  runWithTenant,
+} from "../context.js";
 import { TenantContextMissing } from "../errors.js";
 import { GLOBAL_MODELS } from "../extension.js";
 import { resolveTenantRlsMode } from "../mode.js";
@@ -36,6 +45,65 @@ describe("runWithTenant / getTenant / requireTenant", () => {
     expect(() => requireTenant()).toThrow(/no tenant context/i);
     const ctx = { organizationId: "org_4" };
     expect(runWithTenant(ctx, () => requireTenant())).toBe(ctx);
+  });
+});
+
+describe("ambient transaction scope (runWithAmbientTx / getAmbientTx / runAfterCommit)", () => {
+  const tx = {} as Prisma.TransactionClient;
+
+  it("getAmbientTx is undefined outside a scope and returns the tx inside", () => {
+    expect(getAmbientTx()).toBeUndefined();
+    const seen = runWithAmbientTx(tx, [], () => getAmbientTx());
+    expect(seen).toBe(tx);
+    expect(getAmbientTx()).toBeUndefined();
+  });
+
+  it("runAfterCommit runs immediately outside an ambient scope (off mode)", () => {
+    const fn = vi.fn();
+    runAfterCommit(fn);
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("runAfterCommit enqueues (does not run) inside an ambient scope", async () => {
+    const afterCommit: (() => void)[] = [];
+    const fn = vi.fn();
+    await runWithAmbientTx(tx, afterCommit, () => {
+      runAfterCommit(fn);
+      expect(fn).not.toHaveBeenCalled();
+    });
+    expect(afterCommit).toEqual([fn]);
+  });
+
+  it("the caller drains the queue after commit and discards it on rollback", async () => {
+    const afterCommit: (() => void)[] = [];
+    const committed = vi.fn();
+    const rolledBack = vi.fn();
+
+    // Commit path: the plugin drains `afterCommit` once the transaction settles.
+    await runWithAmbientTx(tx, afterCommit, () => {
+      runAfterCommit(committed);
+    });
+    for (const task of afterCommit) task();
+    expect(committed).toHaveBeenCalledTimes(1);
+
+    // Rollback path: the plugin discards the queue (never drains it).
+    afterCommit.length = 0;
+    await runWithAmbientTx(tx, afterCommit, () => {
+      runAfterCommit(rolledBack);
+    });
+    expect(afterCommit).toEqual([rolledBack]);
+    expect(rolledBack).not.toHaveBeenCalled();
+  });
+
+  it("runDetached clears the ambient slot so runAfterCommit runs immediately", async () => {
+    await runWithAmbientTx(tx, [], async () => {
+      const fn = vi.fn();
+      await runDetached(() => {
+        expect(getAmbientTx()).toBeUndefined();
+        runAfterCommit(fn);
+      });
+      expect(fn).toHaveBeenCalledTimes(1);
+    });
   });
 });
 

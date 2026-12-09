@@ -91,7 +91,7 @@ describe("outgoing-HTTP guard", () => {
     try {
       const tx = {} as Prisma.TransactionClient;
       await expect(
-        runWithAmbientTx(tx, async () => {
+        runWithAmbientTx(tx, [], async () => {
           await fetch("https://example.com");
         }),
       ).rejects.toThrow(/ambient transaction/);
@@ -105,7 +105,7 @@ describe("outgoing-HTTP guard", () => {
     try {
       const tx = {} as Prisma.TransactionClient;
       await expect(
-        runWithAmbientTx(tx, async () => {
+        runWithAmbientTx(tx, [], async () => {
           await runDetached(async () => {
             await fetch("https://example.com");
           });

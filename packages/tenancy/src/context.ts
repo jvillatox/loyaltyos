@@ -12,11 +12,21 @@ export interface TenantContext {
 
 const tenantStorage = new AsyncLocalStorage<TenantContext | undefined>();
 
+// Fire-and-forget work to run after the ambient transaction commits (prototype A,
+// docs/design/tenancy.md §6). Queued by `runAfterCommit` and drained by the
+// deferred-commit plugin once the commit succeeds; discarded on rollback.
+export type AfterCommitTask = () => void | Promise<void>;
+
+interface AmbientTxScope {
+  tx: Prisma.TransactionClient;
+  afterCommit: AfterCommitTask[];
+}
+
 // Holds the ambient transaction handle while a request is running inside one
 // (prototype A, docs/design/tenancy.md §6). A separate store from `tenantStorage`
 // so the two can be scoped independently: `runDetached` clears only this slot,
 // keeping the tenant context (and thus the batch-per-query set_config wrapping).
-const ambientTxStorage = new AsyncLocalStorage<Prisma.TransactionClient | undefined>();
+const ambientTxStorage = new AsyncLocalStorage<AmbientTxScope | undefined>();
 
 function isThenable<T>(value: T | Promise<T>): value is Promise<T> {
   return (
@@ -54,14 +64,17 @@ export function requireTenant(): TenantContext {
   return ctx;
 }
 
-// Runs `fn` with `tx` visible to `getAmbientTx()` for the whole (possibly async)
-// duration of the call. Mirrors `runWithTenant`'s promise re-wrap so the handle
-// survives `await` points in the handler.
+// Runs `fn` with `tx` (and an after-commit queue) visible to `getAmbientTx()` /
+// `runAfterCommit()` for the whole (possibly async) duration of the call. Mirrors
+// `runWithTenant`'s promise re-wrap so the handle survives `await` points in the
+// handler. The caller owns `afterCommit` so it can drain the queue once the
+// transaction commits.
 export function runWithAmbientTx<T>(
   tx: Prisma.TransactionClient,
+  afterCommit: AfterCommitTask[],
   fn: () => T | Promise<T>,
 ): T | Promise<T> {
-  return ambientTxStorage.run(tx, () => {
+  return ambientTxStorage.run({ tx, afterCommit }, () => {
     const result = fn();
     if (!isThenable(result)) return result;
     return Promise.resolve(result);
@@ -72,14 +85,24 @@ export function runWithAmbientTx<T>(
 // `runWithAmbientTx` scope. When set, the tenancy extension routes queries onto
 // this transaction instead of wrapping each in its own `set_config` transaction.
 export function getAmbientTx(): Prisma.TransactionClient | undefined {
-  return ambientTxStorage.getStore();
+  return ambientTxStorage.getStore()?.tx;
 }
 
-// Runs `fn` with the ambient-transaction slot cleared. Fire-and-forget work that
-// outlives the request (notifications, tier/badge evaluation, best-effort writes)
-// runs detached so it does not target an ambient transaction that has already
-// committed; it falls back to the batch-per-query path, still tenant-scoped via
-// `getTenant()`.
+// Schedules `fn` to run after the ambient transaction commits. Inside an ambient
+// transaction the task is queued (and discarded on rollback); outside one it runs
+// immediately, preserving today's fire-and-forget behavior in `off` mode.
+export function runAfterCommit(fn: AfterCommitTask): void {
+  const scope = ambientTxStorage.getStore();
+  if (!scope) {
+    void fn();
+    return;
+  }
+  scope.afterCommit.push(fn);
+}
+
+// Runs `fn` with the ambient-transaction slot cleared. Escapes an ambient
+// transaction so the work runs on its own connection (batch-per-query), still
+// tenant-scoped via `getTenant()`.
 export function runDetached<T>(fn: () => T | Promise<T>): T | Promise<T> {
   return ambientTxStorage.run(undefined, () => {
     const result = fn();
