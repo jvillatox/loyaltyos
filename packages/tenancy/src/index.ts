@@ -1,5 +1,12 @@
 export type { TenantContext } from "./context.js";
-export { getTenant, requireTenant, runWithTenant } from "./context.js";
+export {
+  getAmbientTx,
+  getTenant,
+  requireTenant,
+  runDetached,
+  runWithAmbientTx,
+  runWithTenant,
+} from "./context.js";
 export { TenantContextMissing } from "./errors.js";
 export type { TenancyExtensionOptions } from "./extension.js";
 export { createTenantPrismaClient, GLOBAL_MODELS } from "./extension.js";

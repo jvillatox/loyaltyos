@@ -53,9 +53,10 @@ export const RLS_POLICY_NAME = "tenancy_org_isolation";
 //     `app_list_organization_ids()` and process per-org under the app role.
 //     PR 11 flips this to `true`; before that, a contextless sweep would
 //     silently read zero rows / fail WITH CHECK under RLS.
-//   * ENFORCE_BENCHMARK_PASSED — PR 13 flips this to `true` only once the
-//     enforce-mode benchmark meets its p95 targets. Kept separate so this PR can
-//     land the functional prerequisite without dropping the latency barrier.
+//   * ENFORCE_BENCHMARK_PASSED — PR 14 flips this to `true` only once the
+//     prototype-A benchmark meets its p95 targets (docs/design/tenancy.md §6).
+//     Kept separate so the mechanism can land without dropping the latency
+//     barrier.
 export const WORKER_SWEEPS_ORG_SCOPED = true;
 export const ENFORCE_BENCHMARK_PASSED = false;
 
@@ -71,7 +72,7 @@ export function assertEnforceReady(opts: {
     missing.push("WORKER_SWEEPS_ORG_SCOPED=true (PR 11)");
   }
   if (!opts.benchmarkPassed) {
-    missing.push("ENFORCE_BENCHMARK_PASSED=true (PR 13 benchmark)");
+    missing.push("ENFORCE_BENCHMARK_PASSED=true (PR 14 benchmark)");
   }
   if (missing.length === 0) return;
   throw new Error(

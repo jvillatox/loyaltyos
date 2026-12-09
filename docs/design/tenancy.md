@@ -588,7 +588,7 @@ toward Postgres (TCP proxy).
 | ---------------------------------------- | --------------------- | -------------------- | ----------------------- | ---------------------- |
 | off (baseline)                           | 58.93 / 135.69 ms     | 118.52 / 222.73 ms   | —                       | —                      |
 | batch-per-query (shipped, `enforce`)     | 113.97 / 236.19 ms    | 258.11 / 507.73 ms   | +93 % / +74 %           | +118 % / +128 %        |
-| A — transaction-per-request + savepoints | INFEASIBLE            | INFEASIBLE           | —                       | —                      |
+| A — transaction-per-request + savepoints | PENDING (benchmark)   | PENDING (benchmark)  | PENDING                 | PENDING                |
 | C — app-layer filter (no `set_config`)   | 83.43 / 169.73 ms     | 132.97 / 262.40 ms   | +42 % / +25 %           | +12 % / +18 %          |
 | C + RLS on sensitive tables              | 100.80 / 190.38 ms    | 153.75 / 253.92 ms   | +71 % / +40 %           | +30 % / +14 %          |
 
@@ -599,17 +599,52 @@ loose queries (idempotency lookup, member/account resolution, metric writes), so
 the overhead compounds with latency. The interactive earn transaction already
 sets `set_config` once, so the ledger itself is not the problem.
 
-**A (transaction-per-request) needs nested savepoints — unavailable until
-Prisma 7.5.** The corrected design runs every request inside one ambient
-transaction, `set_config('app.organization_id', …)` once, and lets the ledger's
-interactive `$transaction` nest inside it via `SAVEPOINT`/`RELEASE`/`ROLLBACK TO
-SAVEPOINT` — so the P2002 idempotency catches keep working, and the `FOR UPDATE`
-lock stays on the same connection. Prisma 5.22 cannot express this: the
-interactive transaction client is `Omit<PrismaClient, ITXClientDenyList>` where
-`$transaction` is on the deny-list, so `tx.$transaction` is `undefined`. Nested
-interactive transactions ship in Prisma 7.5.0. Until then this cannot be
-measured; it is the durable answer because it removes the per-query wrapper
-entirely without sacrificing RLS.
+**A (transaction-per-request + savepoints) — implemented (PR 14).** Prisma 7.10.1
+(PR 13) lands nested interactive transactions, so the corrected design is now
+buildable: one ambient transaction per request, `set_config('app.organization_id',
+…)` once, and the ledger's interactive `$transaction` nests inside it via
+`SAVEPOINT`/`RELEASE`/`ROLLBACK TO SAVEPOINT` — so the P2002 idempotency catches
+keep working, and the `FOR UPDATE` lock stays on the same connection. This removes
+the per-query `set_config` + `BEGIN`/`COMMIT` wrapper entirely without sacrificing
+the RLS backstop. The benchmark numbers for this row are PENDING: the k6 harness
+(`apps/api/benchmark/events.js`) runs `POST /events` under the §6 conditions and
+fills in the table before `ENFORCE_BENCHMARK_PASSED` is evaluated.
+
+**How prototype A works.**
+
+- **Ambient-transaction primitive** (`packages/tenancy`): a second
+  `AsyncLocalStorage` (`getAmbientTx` / `runWithAmbientTx`) holds the ambient
+  transaction client alongside the tenant context. `runDetached(fn)` clears only
+  the ambient slot — fire-and-forget work falls back to the existing
+  batch-per-query path while still resolving the tenant via `getTenant()`.
+- **Extension routing** (`extension.ts`): when `getAmbientTx()` is set, every
+  operation (`$allOperations` / `$queryRaw` / `$executeRaw`) executes on the
+  ambient client with no per-query `set_config`; `client.$transaction(fn)`
+  delegates to `ambientTx.$transaction(fn)` so the ledger nests as a real
+  `SAVEPOINT` (Prisma 7.5+).
+- **Opt-in route set** (`apps/api/src/plugins/ambient-tx.ts`): a route joins the
+  ambient transaction only if listed in `AMBIENT_ROUTES` — currently `POST
+/events`, `GET /members`, `GET /members/:id`, `GET /members/me`, `GET /rewards`,
+  `GET /rewards/:id` — each reviewed to contain **no external HTTP** and to route
+  every caught DB error (P2002 / idempotency) through a savepoint. New routes
+  default to batch-per-query. The contract test (`ambient-tx-contract.test.ts`)
+  pins the set against the Fastify route catalog and asserts that external-I/O and
+  non-savepoint routes (giftcards validate/redeem for Redis locks; `POST
+/members/:id/adjust` for a P2002 outside a savepoint) stay batch-per-query.
+- **Deferred commit**: a `preHandler` opens the ambient transaction and issues the
+  single `set_config`; `onSend` commits, `onError` rolls back. `done()` is called
+  inside the `runWithAmbientTx` scope so the ambient context propagates into the
+  handler (the same `done()`-inside-ALS pattern `auth.ts` uses).
+- **DB backstop**: `SET LOCAL statement_timeout` and `SET LOCAL
+idle_in_transaction_session_timeout` bound any ambient transaction a bug leaves
+  open. Knobs: `TENANCY_TX_STATEMENT_TIMEOUT_MS` (default 5000) and
+  `TENANCY_TX_IDLE_TIMEOUT_MS` (default 10000).
+- **Outgoing-HTTP guard** (test-only): the ambient-route suite stubs `fetch` to
+  throw while `getAmbientTx()` is set, so a route that leaks an external call
+  under an open transaction fails loudly rather than holding a connection.
+- **Gating**: `TENANCY_RLS=off` leaves the plugin inert (no ambient transaction),
+  and the ambient transaction opens only when tenant context exists. `audit` and
+  `off` observe at the application layer; only `enforce` installs RLS policies.
 
 **C (app-layer filter) — cheap but forfeits the database backstop.** A Prisma
 extension injects `organizationId` into the `where` of every read/update/delete
@@ -686,7 +721,7 @@ sweeps, and the Prisma upgrade that unblocks the enforcement mechanism.
 | 11  | **Workers: org-scoped sweeps** — expiry, reminders, settlement, reconciliation, token cleanup list orgs via `app_list_organization_ids()` then process per-org under the app role; flips `WORKER_SWEEPS_ORG_SCOPED` to unblock `enforce`                                                                                                                                                                                              | the listing function returns only ids and runs `SECURITY DEFINER`; per-org processing under app role; sweep tests green under `enforce`              |
 | 12  | **Admin org selector + MCP + docs** — UI switcher, MCP scoping, `UPGRADING.md`, `.env.example`/docker-compose/Helm docs                                                                                                                                                                                                                                                                                                               | admin UI switch; MCP scoped; docs accurate                                                                                                           |
 | 13  | **Prisma upgrade to 7.10.1 (pinned)** — `prisma`/`@prisma/client`/`@prisma/adapter-pg` pinned to exactly 7.10.1 (not `latest`, which now resolves to the Prisma 8 RC); `prisma-client` generator + `output`, `@prisma/adapter-pg`, `prisma.config.ts`; implicit m-n migration (UNIQUE INDEX → PRIMARY KEY) if present; equivalent connection pool (size/timeouts/sslmode) for app and migration roles. Prototype A is PR 14, not here | changelog verified (nested savepoints ≥ 7.5.0); full suite, RLS, upgrade.db (from v1.9.3), MCP E2E, smoke and Docker build green; no behavior change |
-| 14  | **Prototype A + benchmark + report** — transaction-per-request + one `set_config` + native savepoints; k6 `POST /events` p50/p95 plus throughput (req/s at saturation) and API CPU (CPU is cost in Cloud); `docs/cloud/benchmarks/`; flips `ENFORCE_BENCHMARK_PASSED`                                                                                                                                                                 | +15 % p95 AND p95 < 150 ms at 1 ms latency, AND throughput/CPU within budget, or plan B documented                                                   |
+| 14  | **Prototype A + benchmark + report** — transaction-per-request + one `set_config` + native savepoints; k6 `POST /events` p50/p95 plus throughput (req/s at saturation) and API CPU (CPU is cost in Cloud); harness in `apps/api/benchmark/`; flips `ENFORCE_BENCHMARK_PASSED`                                                                                                                                                         | +15 % p95 AND p95 < 150 ms at 1 ms latency, AND throughput/CPU within budget, or plan B documented                                                   |
 
 **API-key management (#97, follow-on).** Issue #97 adds create/list/revoke/rotate
 for `ApiKey` from the API, CLI, and admin panel, scoped to the **active program**
