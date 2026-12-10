@@ -672,14 +672,64 @@ same-session baseline the flip criterion compares against.
 
 The `off` baseline is unchanged (the ambient plugin is inert in `off` mode), so
 there is no regression to gate; the mechanism simply does not meet the budget at
-1 ms latency. Statement-level logging showed a single request issuing ~86
-statements: the ambient transaction holds one connection open for the whole
-request and serializes every statement on it, which at 1 ms round-trip latency
-dominates the round-trips saved by removing the per-query `set_config` +
-`BEGIN`/`COMMIT` wrapper. The mechanism is correct (one `set_config`, real
+1 ms latency. Statement-level logging showed a single request issuing ~104
+statements, of which ~84 % are post-commit fire-and-forget work (see the PR #111
+verification below): the ambient transaction does **not** serialize every
+statement — it holds one connection for the 17 in-request statements while the
+87 post-commit statements run concurrently on detached connections. The mechanism
+is correct (one `set_config`, real
 `SAVEPOINT`s, P2002 idempotency preserved, `off` mode a no-op), so the code stays
 as a gated, opt-in path; it is not approved for `enforce`. **Decision: keep
 `ENFORCE_BENCHMARK_PASSED = false` and open the plan-B issue (prototype C + RLS).**
+
+**PR #111 verification (2026-12-10).** PR #111 merged prototype A without the two
+benchmark measurements that were its merge condition; they were run afterward in
+the §6 harness (compiled `dist`, `connection_limit=20`, 1 ms one-way latency, 50
+round-robin members, C10/C20 closed-loop).
+
+| Gate                              | d3804c4 (pre-#111) | main (post-#111) | Result                        |
+| --------------------------------- | ------------------ | ---------------- | ----------------------------- |
+| `off` C20 p95 (ms)                | 231.42             | 231.20           | no regression                 |
+| `off` C10 p95 (ms)                | 128.52             | 113.34           | within noise (transient tail) |
+| `audit` C10 p95 (ms) — batch vs A | 293.95 (batch)     | 248.07 (A)       | A -15.6 %                     |
+| `audit` C20 p95 (ms) — batch vs A | 589.76 (batch)     | 529.80 (A)       | A -10.2 %                     |
+| `audit` throughput — batch vs A   | —                  | ~21 % higher     | A better                      |
+
+Both gates pass: `off` does not regress, and prototype A is **not worse** than
+batch-per-query (it is ~10-16 % better at p95 and ~21 % higher throughput) — the
+premise #111 set out to validate.
+
+**Statement breakdown (single `POST /events`, purchase amount 100, bench-016).**
+Statement-level logging counts **104 statements** for one request:
+
+- **17 in-request** — serialized on the ambient connection (idempotency lookup,
+  member resolution, org derivation, event insert, the `earn` ledger transaction,
+  and the `processed` update).
+- **87 post-commit** — fire-and-forget, drained after commit and run concurrently
+  on detached connections: 41 data statements + 23 `set_config` + 23 `COMMIT`.
+
+This refutes the earlier claim that the ambient transaction serializes every
+statement — **~84 % of the statements are post-commit and concurrent.** The real
+cost is the post-commit fan-out: each `runAfterCommit` task re-runs on its own
+detached connection through the batch-per-query wrapper (a `set_config` + `COMMIT`
+per query), so the 41 detached data statements carry 46 extra round trips. Seed
+active-cardinality for bench-016: **2 purchase rules, 1 campaign** (BONUS_POINTS,
+not triggered by `purchase`), **3 tiers, 2 badges, 16 notification templates**.
+
+**CPU profile (audit vs off).** `node --cpu-prof` on the request path
+(non-idle/non-boot) attributes the +106 % CPU/request almost entirely to the
+Prisma/DB layer:
+
+- Prisma query engine (client.js + query-engine WASM + query compiler + result
+  parsing): `off` ~612 → `audit` ~1705 samples (~89 % of the increase).
+- Tenancy interceptor JS (extension + deferred-commit plugin): `off` 90 → `audit`
+  92 samples (~0 change).
+
+The +106 % CPU/request is **not** the tenancy interceptor JS or the deferred-commit
+plugin JS — it is the extra DB round trips (the 46 `set_config`+`COMMIT` on the
+post-commit path plus per-query transaction wrapping) landing in the Prisma
+query-engine layer. Round-trip reduction therefore targets the post-commit fan-out
+and the redundant in-request reads, not the tenancy extension itself.
 
 **C (app-layer filter) — cheap but forfeits the database backstop.** A Prisma
 extension injects `organizationId` into the `where` of every read/update/delete
