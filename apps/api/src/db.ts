@@ -12,22 +12,26 @@ loadDotEnv();
 
 const globalForPrisma = globalThis as unknown as {
   basePrisma: PrismaClient | undefined;
+  workerBasePrisma: PrismaClient | undefined;
   prisma: PrismaClient | undefined;
+  workerPrisma: PrismaClient | undefined;
 };
+
+const devLog: ("query" | "info" | "warn" | "error")[] =
+  process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"];
 
 const basePrisma =
   globalForPrisma.basePrisma ??
   createPrismaClient({
-    log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
+    log: devLog,
   });
 
-// Wrap the client with the tenancy extension (docs/design/tenancy.md §2.2). The
-// mode is read lazily per query so TENANCY_RLS is honored at runtime; under the
-// default `off` this is behaviorally transparent. `onMissingContext` is only
+// Wrap a base client with the tenancy extension (docs/design/tenancy.md §2.2).
+// The mode is read lazily per query so TENANCY_RLS is honored at runtime; under
+// the default `off` this is behaviorally transparent. `onMissingContext` is only
 // invoked under `audit`.
-export const prisma =
-  globalForPrisma.prisma ??
-  createTenantPrismaClient(basePrisma, {
+function wrapTenant(base: PrismaClient): PrismaClient {
+  return createTenantPrismaClient(base, {
     mode: resolveTenantRlsMode,
     onMissingContext: (model, operation) => {
       console.warn(
@@ -40,8 +44,32 @@ export const prisma =
       }
     },
   });
+}
+
+export const prisma = globalForPrisma.prisma ?? wrapTenant(basePrisma);
+
+// Background workers (BullMQ fan-out, sweeps) use a separate pool so their
+// queries never compete with the API's connection budget. The size is
+// configurable and conservative by default; see CHANGELOG.md's upgrade notes for
+// the total per-instance connection budget (API pool + worker pool).
+function resolveWorkerPoolSize(): number {
+  const raw = process.env.WORKER_DB_POOL_SIZE;
+  const value = raw === undefined || raw === "" ? 0 : Number(raw);
+  return Number.isInteger(value) && value > 0 ? value : 5;
+}
+
+const workerBasePrisma =
+  globalForPrisma.workerBasePrisma ??
+  createPrismaClient({
+    log: devLog,
+    poolSize: resolveWorkerPoolSize(),
+  });
+
+export const workerPrisma = globalForPrisma.workerPrisma ?? wrapTenant(workerBasePrisma);
 
 if (process.env.NODE_ENV !== "production") {
   globalForPrisma.basePrisma = basePrisma;
   globalForPrisma.prisma = prisma;
+  globalForPrisma.workerBasePrisma = workerBasePrisma;
+  globalForPrisma.workerPrisma = workerPrisma;
 }

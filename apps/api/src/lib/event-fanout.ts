@@ -1,0 +1,451 @@
+import { BadgesService, TiersService } from "@loyaltyos/badges";
+import { deriveOrganizationId } from "@loyaltyos/core";
+import type { NotificationChannel, Prisma, PrismaClient } from "@loyaltyos/db";
+import { render } from "@loyaltyos/notifications";
+
+import { workerPrisma } from "../db.js";
+import { notificationsQueue } from "./notifications-setup.js";
+import { createQueue } from "./queue.js";
+import {
+  forEachLegacyProgram,
+  forEachOrganization,
+  withOrganizationContext,
+} from "./tenancy-sweeps.js";
+
+// Phase 3e post-commit fan-out (docs/design/tenancy.md §6). The tier/badge/
+// notification work that used to run fire-and-forget after a committed purchase
+// now runs as a single idempotent queue job. All writes run in one transaction
+// (the ambient transaction under `audit`/`enforce`, a plain interactive
+// transaction under `off`); the completion marker `Event.fanoutCompletedAt` is set
+// in the same transaction so a crash rolls the whole fan-out back and the
+// retry/sweep re-runs it to convergence. Notification delivery is enqueued only
+// after the transaction commits.
+
+const fanoutQueue = createQueue("events.fanout");
+const sweepQueue = createQueue("events.fanout-sweep");
+
+// How old a processed-but-unfanned-out event must be before the sweep re-enqueues
+// it. Leaves room for a fan-out job that is still in flight (its transaction has
+// not committed yet, so `fanoutCompletedAt` is still NULL).
+const FANOUT_SWEEP_GRACE_MS = 2 * 60 * 1000;
+
+export interface EventFanoutJob {
+  eventId: string;
+  // programId/organizationId establish the tenant context before the transaction
+  // opens (the Event row cannot be read without context under `enforce`).
+  programId: string;
+  organizationId: string | null;
+  // Earn-time values, not persisted on the Event — 0/undefined when the sweep
+  // reconstructs the job (the documented residual of the no-outbox sweep).
+  pointsEarned: number;
+  balanceAfter: number;
+  transactionId?: string;
+}
+
+interface FanoutTrigger {
+  triggerEvent: string;
+  context: Record<string, unknown>;
+}
+
+interface Delivery {
+  notificationId: string;
+  organizationId: string | null;
+}
+
+/** Enqueue the fan-out job for a committed event. `jobId` is deterministic so a
+ * re-enqueue (e.g. by the sweep) dedupes against an in-flight job. Uses `.` as the
+ * separator — BullMQ rejects `:` in a custom jobId unless it is the legacy 3-part
+ * repeatable format. */
+export async function enqueueEventFanout(job: EventFanoutJob): Promise<void> {
+  await fanoutQueue.add("fanout", job, { jobId: `fanout.${job.eventId}` });
+}
+
+/** Worker processor: run the fan-out as one idempotent ambient transaction, then
+ * enqueue notification delivery after commit. `db` defaults to the worker pool but
+ * is injectable so the failure/idempotency tests can point it at a scratch DB. */
+export async function processEventFanout(
+  job: {
+    id: string;
+    data: Record<string, unknown>;
+  },
+  db: PrismaClient = workerPrisma,
+  deliver: (deliveries: Delivery[]) => Promise<void> = enqueueDeliveries,
+): Promise<void> {
+  const data = job.data as unknown as EventFanoutJob;
+  const { programId, organizationId } = data;
+
+  await withOrganizationContext(
+    organizationId ?? undefined,
+    () => deriveOrganizationId(db, programId),
+    async () => {
+      // Run the writes on the transaction client so they are one atomic unit in
+      // every tenancy mode — under `off` the ambient-tx extension routing is a
+      // pass-through, so queries on `db` would escape the transaction.
+      const deliveries = await db.$transaction(async (tx) =>
+        runFanoutWrites(data, tx as unknown as PrismaClient),
+      );
+      await deliver(deliveries);
+    },
+  );
+}
+
+async function runFanoutWrites(data: EventFanoutJob, db: PrismaClient): Promise<Delivery[]> {
+  const tiers = new TiersService(db);
+  const badges = new BadgesService(db);
+
+  // The worker re-reads the Event (type, payload, member) from the database so the
+  // fan-out uses the persisted payload — not a copy carried in the job — and a
+  // sweep-recovered job behaves identically to the original enqueue.
+  const event = await db.event.findUnique({
+    where: { id: data.eventId },
+    select: { id: true, memberId: true, type: true, payload: true },
+  });
+  if (!event?.memberId) return [];
+
+  const { eventId } = data;
+  const { memberId, type: eventType, payload } = event;
+  const amount = recoverAmount(eventType, payload);
+
+  // best-effort, mirrors the old post-commit lastActiveAt update
+  try {
+    await db.member.update({
+      where: { id: memberId },
+      data: { lastActiveAt: new Date() },
+    });
+  } catch {
+    /* best-effort */
+  }
+
+  const triggers: FanoutTrigger[] = [];
+
+  if (eventType === "purchase" && amount > 0) {
+    triggers.push({
+      triggerEvent: "points.earned",
+      context: {
+        points: data.pointsEarned,
+        balance: data.balanceAfter,
+        amount,
+        transactionId: data.transactionId,
+      },
+    });
+
+    const tierResult = await tiers.evaluateMember(memberId, data.programId);
+    if (tierResult.changed && tierResult.direction === "upgrade") {
+      triggers.push({
+        triggerEvent: "tier.changed",
+        context: {
+          previousTier: tierResult.previousTier?.name,
+          currentTier: tierResult.currentTier?.name,
+          direction: "upgrade",
+        },
+      });
+    }
+
+    const badgeResult = await badges.evaluateOnEvent({
+      type: eventType,
+      memberId,
+      programId: data.programId,
+      amount,
+      payload,
+    });
+    for (const unlocked of badgeResult.unlocked) {
+      triggers.push({
+        triggerEvent: "badge.unlocked",
+        context: { badgeId: unlocked.id, badgeName: unlocked.name, badgeType: unlocked.type },
+      });
+    }
+  } else if (eventType === "registration") {
+    triggers.push({
+      triggerEvent: "registration",
+      context: {
+        bonus: data.pointsEarned,
+        points: data.pointsEarned,
+        balance: data.balanceAfter,
+      },
+    });
+  }
+
+  const deliveries = await createFanoutNotifications(
+    {
+      eventId,
+      memberId,
+      programId: data.programId,
+      organizationId: data.organizationId,
+      triggers,
+    },
+    db,
+  );
+
+  // Completion marker, written atomically with the tier/badge/notification writes.
+  await db.event.update({
+    where: { id: eventId },
+    data: { fanoutCompletedAt: new Date() },
+  });
+
+  return deliveries;
+}
+
+// Locale resolution + template selection, mirroring NotificationsService.sendTrigger
+// (context._locale override is absent in the fan-out; no override is passed here).
+function selectTemplates(
+  templates: {
+    id: string;
+    triggerEvent: string | null;
+    locale: string;
+    channel: NotificationChannel;
+    subject: string | null;
+    bodyHtml: string | null;
+    bodyText: string | null;
+    transactional: boolean;
+  }[],
+  triggerEvent: string,
+  resolvedLocale: string,
+  programDefaultLocale: string | null,
+): typeof templates {
+  let selected = templates.filter(
+    (t) => t.triggerEvent === triggerEvent && t.locale === resolvedLocale,
+  );
+  if (selected.length === 0 && programDefaultLocale && programDefaultLocale !== resolvedLocale) {
+    selected = templates.filter(
+      (t) => t.triggerEvent === triggerEvent && t.locale === programDefaultLocale,
+    );
+  }
+  if (selected.length === 0 && resolvedLocale !== "es-MX") {
+    selected = templates.filter((t) => t.triggerEvent === triggerEvent && t.locale === "es-MX");
+  }
+  return selected;
+}
+
+// Creates Notification rows (PENDING, or SKIPPED_OPT_OUT when opted out) inside the
+// ambient transaction, using deterministic ids so a retry converges (skipDuplicates).
+// Returns the ids to enqueue for delivery after commit.
+async function createFanoutNotifications(
+  opts: {
+    eventId: string;
+    memberId: string;
+    programId: string;
+    organizationId: string | null;
+    triggers: FanoutTrigger[];
+  },
+  db: PrismaClient,
+): Promise<Delivery[]> {
+  const { eventId, memberId, programId, organizationId, triggers } = opts;
+  if (triggers.length === 0) return [];
+
+  const member = await db.member.findUnique({
+    where: { id: memberId },
+    include: {
+      program: { select: { defaultLocale: true } },
+      memberTiers: { where: { downgradedAt: null }, include: { tier: true } },
+    },
+  });
+  if (!member) return [];
+
+  const templates = await db.notificationTemplate.findMany({ where: { programId } });
+  const prefs = await db.memberNotificationPreferences.findMany({
+    where: { memberId, programId },
+  });
+  const prefsByChannel = new Map(prefs.map((p) => [p.channel, p.optedIn]));
+
+  const resolvedLocale = member.locale ?? member.program?.defaultLocale ?? "es-MX";
+  const programDefaultLocale = member.program?.defaultLocale ?? null;
+
+  const memberContext: Record<string, unknown> = {
+    id: member.id,
+    email: member.email,
+    phone: member.phone,
+    firstName: member.firstName,
+    lastName: member.lastName,
+    currentTier: member.memberTiers.find((mt) => !mt.downgradedAt)?.tier?.name,
+  };
+
+  const metadata: Record<string, unknown> = {};
+  if (member.email) metadata.email = member.email;
+  if (member.phone) metadata.phone = member.phone;
+
+  const rows: {
+    id: string;
+    templateId: string;
+    channel: NotificationChannel;
+    subject: string | null;
+    body: string | null;
+    skip: boolean;
+    skipReason: string | null;
+  }[] = [];
+
+  for (const trigger of triggers) {
+    const matching = selectTemplates(
+      templates,
+      trigger.triggerEvent,
+      resolvedLocale,
+      programDefaultLocale,
+    );
+    const renderContext = { ...trigger.context, member: memberContext, _locale: resolvedLocale };
+
+    for (const template of matching) {
+      const body = template.bodyHtml
+        ? render(template.bodyHtml, renderContext)
+        : template.bodyText
+          ? render(template.bodyText, renderContext)
+          : null;
+      const subject = template.subject ? render(template.subject, renderContext) : null;
+
+      let skip = false;
+      let skipReason: string | null = null;
+      if (!template.transactional && prefsByChannel.get(template.channel) === false) {
+        skip = true;
+        skipReason = `Member opted out of ${template.channel} notifications`;
+      }
+
+      rows.push({
+        id: `fanout.${eventId}.${template.id}`,
+        templateId: template.id,
+        channel: template.channel,
+        subject,
+        body,
+        skip,
+        skipReason,
+      });
+    }
+  }
+
+  if (rows.length === 0) return [];
+
+  await db.notification.createMany({
+    data: rows.map((r) => ({
+      id: r.id,
+      templateId: r.templateId,
+      memberId,
+      organizationId,
+      channel: r.channel,
+      subject: r.subject,
+      body: r.body,
+      metadata: metadata as Prisma.InputJsonValue,
+      status: r.skip ? "SKIPPED_OPT_OUT" : "PENDING",
+      ...(r.skip && r.skipReason ? { error: r.skipReason } : {}),
+    })),
+    skipDuplicates: true,
+  });
+
+  return rows.filter((r) => !r.skip).map((r) => ({ notificationId: r.id, organizationId }));
+}
+
+async function enqueueDeliveries(deliveries: Delivery[]): Promise<void> {
+  for (const delivery of deliveries) {
+    await notificationsQueue.add(
+      "send",
+      {
+        notificationId: delivery.notificationId,
+        organizationId: delivery.organizationId ?? undefined,
+      },
+      { jobId: `notify.${delivery.notificationId}` },
+    );
+  }
+}
+
+// `amount` is not persisted on the Event, so the worker re-derives it from the
+// event `payload` (the same shape the request received). The earn-time
+// `pointsEarned`/`balanceAfter`/`transactionId` are likewise not on the Event, so a
+// sweep-recovered "points.earned" notification carries 0/undefined for those (the
+// documented residual of the no-outbox sweep; closing it fully needs an outbox).
+function recoverAmount(type: string, payload: unknown): number {
+  if (type !== "purchase") return 0;
+  if (payload && typeof payload === "object" && "amount" in payload) {
+    return Number((payload as Record<string, unknown>).amount);
+  }
+  return 0;
+}
+
+/** Reconstructs the fan-out jobs for processed events whose fan-out was never
+ * completed (the commit → enqueue window, or a lost enqueue). Runs per-organization
+ * (and per legacy program under `off`). Pure DB read — no enqueue — so the recovery
+ * reconstruction is testable without Redis. */
+export async function findStaleFanouts(db: PrismaClient = workerPrisma): Promise<EventFanoutJob[]> {
+  const cutoff = new Date(Date.now() - FANOUT_SWEEP_GRACE_MS);
+  const jobs: EventFanoutJob[] = [];
+
+  const collect = (
+    events: {
+      id: string;
+      memberId: string | null;
+      programId: string;
+      organizationId: string | null;
+    }[],
+  ): void => {
+    for (const event of events) {
+      if (!event.memberId) continue;
+      jobs.push({
+        eventId: event.id,
+        programId: event.programId,
+        organizationId: event.organizationId,
+        pointsEarned: 0,
+        balanceAfter: 0,
+      });
+    }
+  };
+
+  const staleSelect = {
+    id: true,
+    memberId: true,
+    programId: true,
+    organizationId: true,
+  } as const;
+
+  await forEachOrganization(async (organizationId) => {
+    const stale = await db.event.findMany({
+      where: {
+        organizationId,
+        processed: true,
+        fanoutCompletedAt: null,
+        createdAt: { lt: cutoff },
+      },
+      select: staleSelect,
+    });
+    collect(stale);
+  }, db);
+
+  await forEachLegacyProgram(async (programId) => {
+    const stale = await db.event.findMany({
+      where: {
+        programId,
+        processed: true,
+        fanoutCompletedAt: null,
+        createdAt: { lt: cutoff },
+      },
+      select: staleSelect,
+    });
+    collect(stale);
+  }, db);
+
+  return jobs;
+}
+
+/** Re-enqueue the stale fan-out jobs found by `findStaleFanouts`. Idempotent: the
+ * deterministic `jobId` dedupes against an in-flight job. `enqueue` is injectable so
+ * the recovery test can observe the reconstructed jobs without Redis. */
+export async function sweepStaleFanouts(
+  db: PrismaClient = workerPrisma,
+  enqueue: (job: EventFanoutJob) => Promise<void> = enqueueEventFanout,
+): Promise<{
+  reenqueued: number;
+}> {
+  const jobs = await findStaleFanouts(db);
+  for (const job of jobs) {
+    await enqueue(job);
+  }
+  return { reenqueued: jobs.length };
+}
+
+/** Schedule the periodic recovery sweep (every 2 minutes, matching the grace
+ * window). */
+export async function scheduleEventFanoutSweep(): Promise<void> {
+  await sweepQueue.add(
+    "stale-fanout-sweep",
+    {},
+    {
+      repeat: { pattern: "*/2 * * * *" },
+      removeOnComplete: true,
+      removeOnFail: 10,
+    },
+  );
+}
