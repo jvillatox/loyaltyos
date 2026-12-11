@@ -28,12 +28,18 @@ export interface OrgSweepSummary {
 }
 
 // True when `error` is the Postgres "function does not exist" failure (SQLSTATE
-// 42883), which Prisma surfaces as a P2010 raw-query failure with `meta.code`.
+// 42883). Prisma surfaces this as a P2010 raw-query failure; under the driver
+// adapter (Prisma 7) the SQLSTATE is nested in
+// `meta.driverAdapterError.cause.originalCode`.
 function isUndefinedFunction(error: unknown): boolean {
-  return (
-    error instanceof Prisma.PrismaClientKnownRequestError &&
-    (error.meta as { code?: string } | undefined)?.code === "42883"
-  );
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  const meta = error.meta as
+    | {
+        driverAdapterError?: { cause?: { code?: string; originalCode?: string } };
+      }
+    | undefined;
+  const cause = meta?.driverAdapterError?.cause;
+  return cause?.originalCode === "42883" || cause?.code === "42883";
 }
 
 // Lists organization ids for a per-org sweep. The primary path is the
