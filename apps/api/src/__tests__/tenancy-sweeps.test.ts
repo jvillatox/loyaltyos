@@ -16,10 +16,18 @@ interface OrgLookupDb {
 }
 
 function undefinedFunctionError(): Prisma.PrismaClientKnownRequestError {
+  // Prisma 7 + @prisma/adapter-pg nests the SQLSTATE in the driverAdapterError
+  // cause, not in `meta.code` (the legacy Prisma 5 shape).
   return new Prisma.PrismaClientKnownRequestError("function does not exist", {
     code: "P2010",
-    clientVersion: "5.22.0",
-    meta: { code: "42883" },
+    clientVersion: "7.10.1",
+    meta: {
+      driverAdapterError: {
+        name: "DriverAdapterError",
+        message: "function does not exist",
+        cause: { originalCode: "42883", code: "42883", kind: "postgres" },
+      },
+    },
   });
 }
 
