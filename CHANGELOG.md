@@ -35,6 +35,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value), so a lost `?schema=`-style behavior is visible instead of surfacing only
   after a migration.
 
+- **Post-commit event fan-out is queued instead of fire-and-forget.** Tier, badge,
+  and notification evaluation for member events now runs in a dedicated BullMQ
+  worker (one idempotent transaction per job) rather than inline after the request.
+  Points are still credited immediately in the request; tier/badge/notification
+  updates now land within ~1s and are no longer lost if the API restarts, because
+  the fan-out is enqueued after commit and a recovery sweep re-enqueues any event
+  whose fan-out was never completed.
+
 ### Added
 
 - **Prototype A tenancy (opt-in ambient transaction + native savepoints).** An
@@ -71,6 +79,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    ignored). For PgBouncer in transaction mode, no flag is needed: the driver
    adapter uses unnamed prepared statements and works with PgBouncer ≥ 1.21
    (`max_prepared_statements` > 0); omit `pgbouncer=true`.
+
+4. **Background workers use a separate connection pool.** The post-commit event
+   fan-out (tier/badge/notification writes) and its recovery sweep now run on a
+   dedicated Prisma pool whose size is `WORKER_DB_POOL_SIZE` (conservative default
+   `5`), instead of sharing the API's pool. Total per-instance Postgres connections
+   are now `connection_limit` (API, default `num_cpus * 2 + 1`) **plus**
+   `WORKER_DB_POOL_SIZE` (worker). Size the managed database's `max_connections`
+   accordingly, or lower `WORKER_DB_POOL_SIZE` for small instances.
 
 ## [1.10.0] - 2026-12-03
 
