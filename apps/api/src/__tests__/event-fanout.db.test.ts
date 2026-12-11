@@ -177,7 +177,7 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
       balanceAfter: 0,
       ...extra,
     };
-    return { id: `fanout:${eventId}`, data: job as unknown as Record<string, unknown> };
+    return { id: `fanout.${eventId}`, data: job as unknown as Record<string, unknown> };
   }
 
   it("(a) refreshes lastActiveAt for a non-purchase/non-registration member event", async () => {

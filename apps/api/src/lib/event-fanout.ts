@@ -53,9 +53,11 @@ interface Delivery {
 }
 
 /** Enqueue the fan-out job for a committed event. `jobId` is deterministic so a
- * re-enqueue (e.g. by the sweep) dedupes against an in-flight job. */
+ * re-enqueue (e.g. by the sweep) dedupes against an in-flight job. Uses `.` as the
+ * separator — BullMQ rejects `:` in a custom jobId unless it is the legacy 3-part
+ * repeatable format. */
 export async function enqueueEventFanout(job: EventFanoutJob): Promise<void> {
-  await fanoutQueue.add("fanout", job, { jobId: `fanout:${job.eventId}` });
+  await fanoutQueue.add("fanout", job, { jobId: `fanout.${job.eventId}` });
 }
 
 /** Worker processor: run the fan-out as one idempotent ambient transaction, then
@@ -296,7 +298,7 @@ async function createFanoutNotifications(
       }
 
       rows.push({
-        id: `fanout:${eventId}:${template.id}`,
+        id: `fanout.${eventId}.${template.id}`,
         templateId: template.id,
         channel: template.channel,
         subject,
@@ -336,7 +338,7 @@ async function enqueueDeliveries(deliveries: Delivery[]): Promise<void> {
         notificationId: delivery.notificationId,
         organizationId: delivery.organizationId ?? undefined,
       },
-      { jobId: `notify:${delivery.notificationId}` },
+      { jobId: `notify.${delivery.notificationId}` },
     );
   }
 }
