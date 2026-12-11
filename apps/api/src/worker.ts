@@ -12,6 +12,7 @@ import {
 await initTracing("loyaltyos-worker");
 
 import { closeQueueConnection } from "./lib/queue.js";
+import { startEventFanoutSweepWorker, startEventFanoutWorker } from "./workers/event-fanout.js";
 import {
   startGiftCardExpireWorker,
   startGiftCardGenerateWorker,
@@ -27,6 +28,8 @@ const metricsRegistry = createMetricsRegistry();
 setupDefaultMetrics(metricsRegistry, "loyaltyos-worker");
 
 // Start workers
+startEventFanoutWorker();
+startEventFanoutSweepWorker();
 startNotificationsWorker();
 startGiftCardGenerateWorker();
 startGiftCardExpireWorker();

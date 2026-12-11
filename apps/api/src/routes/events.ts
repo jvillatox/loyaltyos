@@ -1,4 +1,3 @@
-import { BadgesService, TiersService } from "@loyaltyos/badges";
 import { CampaignsService } from "@loyaltyos/campaigns";
 import { deriveOrganizationId, PointsService } from "@loyaltyos/core";
 import type { Prisma } from "@loyaltyos/db";
@@ -8,47 +7,11 @@ import { z } from "zod";
 
 import { prisma } from "../db.js";
 import { adaptPointsMetrics, getBusinessMetrics } from "../lib/business-metrics.js";
-import { notificationsService } from "../lib/notifications-setup.js";
+import { enqueueEventFanout } from "../lib/event-fanout.js";
 
 const pointsMetrics = adaptPointsMetrics(getBusinessMetrics());
 const points = new PointsService(prisma, pointsMetrics);
 const campaigns = new CampaignsService(prisma, points);
-const badges = new BadgesService(prisma);
-const tiers = new TiersService(prisma);
-
-/** Fire a notification trigger asynchronously (fire-and-forget). */
-async function triggerNotification(
-  triggerEvent: string,
-  memberId: string,
-  programId: string,
-  baseContext: Record<string, unknown>,
-): Promise<void> {
-  try {
-    const member = await prisma.member.findFirst({
-      where: { id: memberId },
-      include: {
-        pointAccount: true,
-        memberTiers: { include: { tier: true } },
-      },
-    });
-    const currentTier = member?.memberTiers.find((mt) => !mt.downgradedAt)?.tier?.name;
-    const context: Record<string, unknown> = {
-      ...baseContext,
-      member: {
-        id: member?.id,
-        email: member?.email,
-        phone: member?.phone,
-        firstName: member?.firstName,
-        lastName: member?.lastName,
-        currentTier,
-      },
-    };
-    await notificationsService.sendTrigger(programId, triggerEvent, memberId, context);
-  } catch (err) {
-    // Fire-and-forget: never fail the main operation
-    console.error(`[Notifications] Trigger ${triggerEvent} failed:`, err);
-  }
-}
 
 const eventSchema = z.object({
   type: z.string().min(1),
@@ -108,18 +71,28 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
       // If the event is for a member and represents points-earning activity,
       // process it through the points engine
       if (body.memberId) {
-        // Update lastActiveAt after the request commits (fire-and-forget — don't
-        // block the event); queued so it only runs if the commit succeeds.
-        runAfterCommit(async () => {
-          try {
-            await prisma.member.update({
-              where: { id: body.memberId },
-              data: { lastActiveAt: new Date() },
-            });
-          } catch {
-            /* best-effort */
-          }
-        });
+        // Enqueue the post-commit fan-out for every member event. The worker
+        // always refreshes lastActiveAt, and only evaluates tier/badge/notification
+        // for the event types that need them. Enqueued after commit (discarded on
+        // rollback); the sweep recovers a lost enqueue.
+        const enqueueFanout = (
+          pointsEarned: number,
+          balanceAfter: number,
+          transactionId?: string,
+        ): void => {
+          runAfterCommit(() =>
+            enqueueEventFanout({
+              eventId: event.id,
+              programId,
+              organizationId,
+              pointsEarned,
+              balanceAfter,
+              transactionId,
+            }).catch((err: unknown) => {
+              console.error("[Fanout] Enqueue failed:", err);
+            }),
+          );
+        };
 
         try {
           // For "purchase" events, earn points
@@ -176,61 +149,7 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
                 },
               });
 
-              // Fire the notification after the commit succeeds (fire-and-forget);
-              // on rollback it is discarded so we never report points that were not
-              // actually written.
-              runAfterCommit(() =>
-                triggerNotification("points.earned", body.memberId!, programId, {
-                  points: result.amount,
-                  balance: result.balanceAfter,
-                  amount,
-                  transactionId: result.transactionId,
-                }),
-              );
-
-              // Evaluate tier changes after the commit succeeds, so the evaluation
-              // reads the just-written points (fire-and-forget).
-              runAfterCommit(async () => {
-                try {
-                  const tierResult = await tiers.evaluateMember(body.memberId!, programId);
-                  if (tierResult.changed && tierResult.direction === "upgrade") {
-                    runAfterCommit(() =>
-                      triggerNotification("tier.changed", body.memberId!, programId, {
-                        previousTier: tierResult.previousTier?.name,
-                        currentTier: tierResult.currentTier?.name,
-                        direction: "upgrade",
-                      }),
-                    );
-                  }
-                } catch (err) {
-                  console.error("[Tiers] Evaluation failed:", err);
-                }
-              });
-
-              // Evaluate badges for this event after the commit succeeds, so the
-              // evaluation reads the just-written points (fire-and-forget).
-              runAfterCommit(async () => {
-                try {
-                  const badgeResult = await badges.evaluateOnEvent({
-                    type: body.type,
-                    memberId: body.memberId!,
-                    programId,
-                    amount,
-                    payload: body.payload,
-                  });
-                  for (const unlocked of badgeResult.unlocked) {
-                    runAfterCommit(() =>
-                      triggerNotification("badge.unlocked", body.memberId!, programId, {
-                        badgeId: unlocked.id,
-                        badgeName: unlocked.name,
-                        badgeType: unlocked.type,
-                      }),
-                    );
-                  }
-                } catch (err) {
-                  console.error("[Badges] Evaluation failed:", err);
-                }
-              });
+              enqueueFanout(result.amount, result.balanceAfter, result.transactionId);
 
               return reply.status(201).send({
                 data: { event, earnResult: result, appliedCampaigns },
@@ -254,14 +173,7 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
               data: { processed: true, processedAt: new Date() },
             });
 
-            // Fire the notification after the commit succeeds (fire-and-forget).
-            runAfterCommit(() =>
-              triggerNotification("registration", body.memberId!, programId, {
-                bonus,
-                points: result.amount,
-                balance: result.balanceAfter,
-              }),
-            );
+            enqueueFanout(result.amount, result.balanceAfter);
 
             return reply.status(201).send({ data: { event, earnResult: result } });
           }
@@ -272,6 +184,10 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
           });
           throw err;
         }
+
+        // Any other member event (not purchase/registration): refresh lastActiveAt
+        // only — no tier/badge/notification.
+        enqueueFanout(0, 0);
       }
 
       return reply.status(201).send({ data: event });
