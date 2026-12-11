@@ -12,6 +12,7 @@ import {
 } from "./lib/boot-guards.js";
 import { getBusinessMetrics } from "./lib/business-metrics.js";
 import { setupApprecioFallback } from "./lib/coalition-setup.js";
+import { scheduleEventFanoutSweep } from "./lib/event-fanout.js";
 import {
   scheduleGiftCardExpiration,
   scheduleOutstandingBalanceRefresh,
@@ -21,6 +22,7 @@ import { schedulePointAdjustmentExpiry } from "./lib/point-adjustment-setup.js";
 import { schedulePointsExpiry, schedulePointsSettlement } from "./lib/points-job-setup.js";
 import { createQueue } from "./lib/queue.js";
 import { forEachLegacyProgram, forEachOrganization } from "./lib/tenancy-sweeps.js";
+import { startEventFanoutSweepWorker, startEventFanoutWorker } from "./workers/event-fanout.js";
 import {
   startGiftCardExpireWorker,
   startGiftCardGenerateWorker,
@@ -57,6 +59,8 @@ try {
   app.log.info(`Server running on http://${host}:${String(port)}`);
 
   // Start workers after HTTP server is listening
+  startEventFanoutWorker();
+  startEventFanoutSweepWorker();
   startNotificationsWorker();
   startGiftCardGenerateWorker();
   startGiftCardExpireWorker();
@@ -67,6 +71,7 @@ try {
   startPointsExpiryWorker();
   await scheduleGiftCardExpiration();
   await scheduleOutstandingBalanceRefresh();
+  await scheduleEventFanoutSweep();
   await scheduleMemberTokenCleanup();
   await schedulePointAdjustmentExpiry();
   await schedulePointsSettlement();
@@ -77,6 +82,8 @@ try {
   if (bullmqMetrics) {
     const queueGauge = bullmqMetrics.bullmqQueueDepth;
     const queueNames = [
+      "events.fanout",
+      "events.fanout-sweep",
       "notifications",
       "giftcards.batch.generate",
       "giftcards.expire",

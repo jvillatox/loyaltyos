@@ -11,6 +11,10 @@ import { PrismaClient } from "./generated/prisma/client.js";
 export interface CreatePrismaClientOptions {
   connectionString?: string;
   log?: ("query" | "info" | "warn" | "error")[];
+  // Overrides the pool `max` (otherwise derived from the `connection_limit` URL
+  // parameter or the Prisma-5 default). Used by background workers so their pool
+  // does not compete with the API's connection budget.
+  poolSize?: number;
 }
 
 // Prisma 5 pool defaults, reproduced for the driver adapter so existing
@@ -237,7 +241,7 @@ export function createPrismaClient(options: CreatePrismaClientOptions = {}) {
     password: parsed.password,
     database: parsed.database ?? undefined,
     ssl: resolveSsl(parsed),
-    max: resolveMax(parsed),
+    max: options.poolSize ?? resolveMax(parsed),
     connectionTimeoutMillis: resolvePoolTimeoutMillis(parsed),
     idleTimeoutMillis: DEFAULT_IDLE_TIMEOUT_MILLIS,
     application_name: queryParam(parsed, "application_name"),
