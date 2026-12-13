@@ -75,20 +75,14 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
         // always refreshes lastActiveAt, and only evaluates tier/badge/notification
         // for the event types that need them. Enqueued after commit (discarded on
         // rollback); the sweep recovers a lost enqueue.
-        const enqueueFanout = (
-          pointsEarned: number,
-          balanceAfter: number,
-          transactionId?: string,
-        ): void => {
+        const enqueueFanout = (): void => {
           runAfterCommit(() =>
             enqueueEventFanout({
               eventId: event.id,
               programId,
               organizationId,
-              pointsEarned,
-              balanceAfter,
-              transactionId,
             }).catch((err: unknown) => {
+              getBusinessMetrics().fanoutEnqueueFailureTotal.inc({ program_id: programId });
               console.error("[Fanout] Enqueue failed:", err);
             }),
           );
@@ -149,7 +143,7 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
                 },
               });
 
-              enqueueFanout(result.amount, result.balanceAfter, result.transactionId);
+              enqueueFanout();
 
               return reply.status(201).send({
                 data: { event, earnResult: result, appliedCampaigns },
@@ -173,7 +167,7 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
               data: { processed: true, processedAt: new Date() },
             });
 
-            enqueueFanout(result.amount, result.balanceAfter);
+            enqueueFanout();
 
             return reply.status(201).send({ data: { event, earnResult: result } });
           }
@@ -187,7 +181,7 @@ export function eventsRoutes(app: FastifyInstance, _opts: unknown, done: () => v
 
         // Any other member event (not purchase/registration): refresh lastActiveAt
         // only — no tier/badge/notification.
-        enqueueFanout(0, 0);
+        enqueueFanout();
       }
 
       return reply.status(201).send({ data: event });
