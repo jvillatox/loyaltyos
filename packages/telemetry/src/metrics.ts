@@ -97,6 +97,9 @@ export interface BusinessMetrics {
   tenantMissingContextTotal: Counter;
   sweepOrgFailureTotal: Counter;
   sweepLegacyProgramTotal: Counter;
+  // Fan-out
+  fanoutEnqueueFailureTotal: Counter;
+  fanoutEarnTransactionMissingTotal: Counter;
 }
 
 export function createBusinessMetrics(registry: Registry): BusinessMetrics {
@@ -241,6 +244,20 @@ export function createBusinessMetrics(registry: Registry): BusinessMetrics {
     registers: [registry],
   });
 
+  const fanoutEnqueueFailureTotal = new Counter({
+    name: "loyaltyos_fanout_enqueue_failure_total",
+    help: "Number of post-commit event fan-out jobs that failed to enqueue",
+    labelNames: ["program_id"] as unknown as string[],
+    registers: [registry],
+  });
+
+  const fanoutEarnTransactionMissingTotal = new Counter({
+    name: "loyaltyos_fanout_earn_transaction_missing_total",
+    help: "Number of fan-out runs that skipped the earn/registration notification because the event's PointTransaction could not be resolved",
+    labelNames: ["program_id", "event_type"] as unknown as string[],
+    registers: [registry],
+  });
+
   return {
     pointsEarnedTotal,
     pointsRedeemedTotal,
@@ -262,6 +279,8 @@ export function createBusinessMetrics(registry: Registry): BusinessMetrics {
     tenantMissingContextTotal,
     sweepOrgFailureTotal,
     sweepLegacyProgramTotal,
+    fanoutEnqueueFailureTotal,
+    fanoutEarnTransactionMissingTotal,
   };
 }
 

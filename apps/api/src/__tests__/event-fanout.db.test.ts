@@ -12,8 +12,11 @@
 //   (d) a write that fails mid-way rolls the whole fan-out back and a retry
 //       converges without duplication;
 //   (e) two purchases for the same member converge on the correct final tier;
-//   (f) the sweep recovers a processed-but-unfanned event with a deterministic
-//       jobId and zeroed earn-time values.
+//   (f) the sweep recovers a processed-but-unfanned event and re-enqueues a job
+//       that carries only identifiers (earn-time values are read back from the
+//       event's PointTransaction);
+//   (g) a purchase whose PointTransaction is missing skips the earn notification
+//       (no zero-valued notification is ever emitted).
 import { execSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -173,11 +176,33 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
       eventId,
       programId: PROG,
       organizationId: ORG,
-      pointsEarned: 0,
-      balanceAfter: 0,
       ...extra,
     };
     return { id: `fanout.${eventId}`, data: job as unknown as Record<string, unknown> };
+  }
+
+  // Creates the EARN PointTransaction the fan-out resolves by idempotency key
+  // (`<eventIdempotencyKey>-earn`), mirroring what points.earn wrote during the
+  // request. The fan-out reads amount/balanceAfter/transactionId from this row.
+  async function createEarnTransaction(
+    memberId: string,
+    eventIdempotencyKey: string,
+    amount: number,
+    balanceAfter: number,
+  ): Promise<void> {
+    const account = await owner.pointAccount.findUniqueOrThrow({ where: { memberId } });
+    await owner.pointTransaction.create({
+      data: {
+        accountId: account.id,
+        programId: PROG,
+        organizationId: ORG,
+        type: "EARN",
+        amount,
+        balanceAfter,
+        source: "test:earn",
+        idempotencyKey: `${eventIdempotencyKey}-earn`,
+      },
+    });
   }
 
   it("(a) refreshes lastActiveAt for a non-purchase/non-registration member event", async () => {
@@ -196,16 +221,13 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
     await createMember(memberId, 0);
     const payload = { amount: 25, channel: "web", sku: "ABC-123" };
     const eventId = await createEvent(memberId, "purchase", payload, "ik-payload");
+    await createEarnTransaction(memberId, "ik-payload", 25, 25);
 
     const spy = vi
       .spyOn(BadgesService.prototype, "evaluateOnEvent")
       .mockResolvedValue({ unlocked: [], progress: [] });
     try {
-      await processEventFanout(
-        makeJob(eventId, { pointsEarned: 25, balanceAfter: 25 }),
-        owner,
-        async () => {},
-      );
+      await processEventFanout(makeJob(eventId), owner, async () => {});
       expect(spy).toHaveBeenCalledTimes(1);
       const event = spy.mock.calls[0]![0]!;
       expect(event.memberId).toBe(memberId);
@@ -222,17 +244,10 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
     const memberId = `m_idem_${suffix}`;
     await createMember(memberId, 150);
     const eventId = await createEvent(memberId, "purchase", { amount: 50 }, "ik-idem");
+    await createEarnTransaction(memberId, "ik-idem", 50, 150);
 
-    await processEventFanout(
-      makeJob(eventId, { pointsEarned: 50, balanceAfter: 150 }),
-      owner,
-      async () => {},
-    );
-    await processEventFanout(
-      makeJob(eventId, { pointsEarned: 50, balanceAfter: 150 }),
-      owner,
-      async () => {},
-    );
+    await processEventFanout(makeJob(eventId), owner, async () => {});
+    await processEventFanout(makeJob(eventId), owner, async () => {});
 
     const notifications = await owner.notification.findMany({ where: { memberId } });
     expect(notifications).toHaveLength(1);
@@ -251,6 +266,7 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
     const memberId = `m_crash_${suffix}`;
     await createMember(memberId, 150);
     const eventId = await createEvent(memberId, "purchase", { amount: 50 }, "ik-crash");
+    await createEarnTransaction(memberId, "ik-crash", 50, 150);
 
     // Fail badge evaluation (which runs after the tier write) on the first attempt.
     const spy = vi
@@ -258,13 +274,9 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
       .mockRejectedValueOnce(new Error("worker died mid-fanout"));
 
     try {
-      await expect(
-        processEventFanout(
-          makeJob(eventId, { pointsEarned: 50, balanceAfter: 150 }),
-          owner,
-          async () => {},
-        ),
-      ).rejects.toThrow("worker died mid-fanout");
+      await expect(processEventFanout(makeJob(eventId), owner, async () => {})).rejects.toThrow(
+        "worker died mid-fanout",
+      );
     } finally {
       spy.mockRestore();
     }
@@ -281,11 +293,7 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
     expect(afterCrash.fanoutCompletedAt).toBeNull();
 
     // Retry converges to exactly one of each.
-    await processEventFanout(
-      makeJob(eventId, { pointsEarned: 50, balanceAfter: 150 }),
-      owner,
-      async () => {},
-    );
+    await processEventFanout(makeJob(eventId), owner, async () => {});
 
     const activeTiers = await owner.memberTier.findMany({
       where: { memberId, downgradedAt: null },
@@ -304,6 +312,8 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
 
     const first = await createEvent(memberId, "purchase", { amount: 60 }, "ik-two-1");
     const second = await createEvent(memberId, "purchase", { amount: 60 }, "ik-two-2");
+    await createEarnTransaction(memberId, "ik-two-1", 60, 60);
+    await createEarnTransaction(memberId, "ik-two-2", 60, 120);
 
     // Each fan-out re-evaluates tier from the member's current totalEarned, which
     // the earn path has already advanced before the fan-out is enqueued.
@@ -311,21 +321,13 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
       where: { memberId },
       data: { totalEarned: 60, balance: 60 },
     });
-    await processEventFanout(
-      makeJob(first, { pointsEarned: 60, balanceAfter: 60 }),
-      owner,
-      async () => {},
-    );
+    await processEventFanout(makeJob(first), owner, async () => {});
 
     await owner.pointAccount.update({
       where: { memberId },
       data: { totalEarned: 120, balance: 120 },
     });
-    await processEventFanout(
-      makeJob(second, { pointsEarned: 60, balanceAfter: 120 }),
-      owner,
-      async () => {},
-    );
+    await processEventFanout(makeJob(second), owner, async () => {});
 
     const activeTiers = await owner.memberTier.findMany({
       where: { memberId, downgradedAt: null },
@@ -342,10 +344,11 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
     expect(silverRow?.downgradedAt).toBeNull();
   });
 
-  it("(f) finds a stale processed-but-unfanned event and the sweep re-enqueues it with zeroed earn-time values", async () => {
+  it("(f) the sweep recovers a stale event and re-enqueues a job carrying only identifiers", async () => {
     const memberId = `m_stale_${suffix}`;
     await createMember(memberId, 0);
     const eventId = await createEvent(memberId, "purchase", { amount: 10 }, "ik-stale");
+    await createEarnTransaction(memberId, "ik-stale", 10, 10);
 
     // Backdate createdAt past the 2-minute sweep grace window.
     await owner.event.update({
@@ -356,10 +359,9 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
     const stale = await findStaleFanouts(owner);
     const job = stale.find((j) => j.eventId === eventId);
     expect(job).toBeDefined();
-    expect(job!.programId).toBe(PROG);
-    expect(job!.organizationId).toBe(ORG);
-    expect(job!.pointsEarned).toBe(0);
-    expect(job!.balanceAfter).toBe(0);
+    // The reconstructed job carries only identifiers — the earn-time values are
+    // read back from the PointTransaction, never zeroed.
+    expect(job).toEqual({ eventId, programId: PROG, organizationId: ORG });
 
     const enqueued: EventFanoutJob[] = [];
     const { reenqueued } = await sweepStaleFanouts(owner, async (j) => {
@@ -367,5 +369,30 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
     });
     expect(reenqueued).toBeGreaterThanOrEqual(1);
     expect(enqueued.map((j) => j.eventId)).toContain(eventId);
+
+    // Processing the recovered job resolves the earn-time values from the
+    // PointTransaction (identical to the original enqueue).
+    await processEventFanout(makeJob(eventId), owner, async () => {});
+    const notification = await owner.notification.findFirst({
+      where: { memberId, templateId: TEMPLATE_EARNED },
+    });
+    expect(notification?.body).toBe("Earned 10 pts (balance 10)");
+  });
+
+  it("(g) skips the earn notification when the event's PointTransaction is missing", async () => {
+    const memberId = `m_missingtx_${suffix}`;
+    await createMember(memberId, 0);
+    // No createEarnTransaction — the purchase has no matching PointTransaction.
+    const eventId = await createEvent(memberId, "purchase", { amount: 10 }, "ik-missing");
+
+    await processEventFanout(makeJob(eventId), owner, async () => {});
+
+    // No "points.earned" notification is emitted — never a zero-valued one.
+    const notifications = await owner.notification.findMany({ where: { memberId } });
+    expect(notifications).toHaveLength(0);
+
+    // The fan-out still completed (tier/badge evaluation ran, completion marker set).
+    const after = await owner.event.findUniqueOrThrow({ where: { id: eventId } });
+    expect(after.fanoutCompletedAt).not.toBeNull();
   });
 });

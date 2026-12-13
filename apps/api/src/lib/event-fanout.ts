@@ -4,6 +4,7 @@ import type { NotificationChannel, Prisma, PrismaClient } from "@loyaltyos/db";
 import { render } from "@loyaltyos/notifications";
 
 import { workerPrisma } from "../db.js";
+import { getBusinessMetrics } from "./business-metrics.js";
 import { notificationsQueue } from "./notifications-setup.js";
 import { createQueue } from "./queue.js";
 import {
@@ -32,14 +33,11 @@ const FANOUT_SWEEP_GRACE_MS = 2 * 60 * 1000;
 export interface EventFanoutJob {
   eventId: string;
   // programId/organizationId establish the tenant context before the transaction
-  // opens (the Event row cannot be read without context under `enforce`).
+  // opens (the Event row cannot be read without context under `enforce`). The job
+  // carries only these identifiers — the earn-time values are read from the
+  // event's PointTransaction so a recovered job is identical to the original.
   programId: string;
   organizationId: string | null;
-  // Earn-time values, not persisted on the Event — 0/undefined when the sweep
-  // reconstructs the job (the documented residual of the no-outbox sweep).
-  pointsEarned: number;
-  balanceAfter: number;
-  transactionId?: string;
 }
 
 interface FanoutTrigger {
@@ -98,12 +96,12 @@ async function runFanoutWrites(data: EventFanoutJob, db: PrismaClient): Promise<
   // sweep-recovered job behaves identically to the original enqueue.
   const event = await db.event.findUnique({
     where: { id: data.eventId },
-    select: { id: true, memberId: true, type: true, payload: true },
+    select: { id: true, memberId: true, type: true, payload: true, idempotencyKey: true },
   });
   if (!event?.memberId) return [];
 
   const { eventId } = data;
-  const { memberId, type: eventType, payload } = event;
+  const { memberId, type: eventType, payload, idempotencyKey } = event;
   const amount = recoverAmount(eventType, payload);
 
   // best-effort, mirrors the old post-commit lastActiveAt update
@@ -119,15 +117,27 @@ async function runFanoutWrites(data: EventFanoutJob, db: PrismaClient): Promise<
   const triggers: FanoutTrigger[] = [];
 
   if (eventType === "purchase" && amount > 0) {
-    triggers.push({
-      triggerEvent: "points.earned",
-      context: {
-        points: data.pointsEarned,
-        balance: data.balanceAfter,
-        amount,
-        transactionId: data.transactionId,
-      },
-    });
+    const earn = await resolveEarnTransaction(db, data.programId, eventType, idempotencyKey);
+    if (earn) {
+      triggers.push({
+        triggerEvent: "points.earned",
+        context: {
+          points: earn.pointsEarned,
+          balance: earn.balanceAfter,
+          amount,
+          transactionId: earn.transactionId,
+        },
+      });
+    } else {
+      getBusinessMetrics().fanoutEarnTransactionMissingTotal.inc({
+        program_id: data.programId,
+        event_type: eventType,
+      });
+      console.error(
+        `[Fanout] earn transaction missing for event ${eventId} (${eventType}); ` +
+          "skipping points.earned notification",
+      );
+    }
 
     const tierResult = await tiers.evaluateMember(memberId, data.programId);
     if (tierResult.changed && tierResult.direction === "upgrade") {
@@ -155,14 +165,26 @@ async function runFanoutWrites(data: EventFanoutJob, db: PrismaClient): Promise<
       });
     }
   } else if (eventType === "registration") {
-    triggers.push({
-      triggerEvent: "registration",
-      context: {
-        bonus: data.pointsEarned,
-        points: data.pointsEarned,
-        balance: data.balanceAfter,
-      },
-    });
+    const earn = await resolveEarnTransaction(db, data.programId, eventType, idempotencyKey);
+    if (earn) {
+      triggers.push({
+        triggerEvent: "registration",
+        context: {
+          bonus: earn.pointsEarned,
+          points: earn.pointsEarned,
+          balance: earn.balanceAfter,
+        },
+      });
+    } else {
+      getBusinessMetrics().fanoutEarnTransactionMissingTotal.inc({
+        program_id: data.programId,
+        event_type: eventType,
+      });
+      console.error(
+        `[Fanout] earn transaction missing for event ${eventId} (${eventType}); ` +
+          "skipping registration notification",
+      );
+    }
   }
 
   const deliveries = await createFanoutNotifications(
@@ -344,16 +366,42 @@ async function enqueueDeliveries(deliveries: Delivery[]): Promise<void> {
 }
 
 // `amount` is not persisted on the Event, so the worker re-derives it from the
-// event `payload` (the same shape the request received). The earn-time
-// `pointsEarned`/`balanceAfter`/`transactionId` are likewise not on the Event, so a
-// sweep-recovered "points.earned" notification carries 0/undefined for those (the
-// documented residual of the no-outbox sweep; closing it fully needs an outbox).
+// event `payload` (the same shape the request received). The earn-time values are
+// read from the event's PointTransaction (resolved below by idempotency-key
+// suffix), so a sweep-recovered notification is identical to the original enqueue.
 function recoverAmount(type: string, payload: unknown): number {
   if (type !== "purchase") return 0;
   if (payload && typeof payload === "object" && "amount" in payload) {
     return Number((payload as Record<string, unknown>).amount);
   }
   return 0;
+}
+
+// Reads the earn-time values for an event from its PointTransaction, located by
+// the idempotency-key suffix the request handler used when calling points.earn
+// (`-earn` for purchase, `-bonus` for registration). Returns null when no such
+// transaction exists — the caller then skips the earn notification rather than
+// emitting zero values.
+async function resolveEarnTransaction(
+  db: PrismaClient,
+  programId: string,
+  eventType: string,
+  eventIdempotencyKey: string,
+): Promise<{ transactionId: string; pointsEarned: number; balanceAfter: number } | null> {
+  const suffix = eventType === "purchase" ? "earn" : eventType === "registration" ? "bonus" : null;
+  if (!suffix) return null;
+  const tx = await db.pointTransaction.findUnique({
+    where: {
+      programId_idempotencyKey: {
+        programId,
+        idempotencyKey: `${eventIdempotencyKey}-${suffix}`,
+      },
+    },
+    select: { id: true, amount: true, balanceAfter: true },
+  });
+  return tx
+    ? { transactionId: tx.id, pointsEarned: tx.amount, balanceAfter: tx.balanceAfter }
+    : null;
 }
 
 /** Reconstructs the fan-out jobs for processed events whose fan-out was never
@@ -378,8 +426,6 @@ export async function findStaleFanouts(db: PrismaClient = workerPrisma): Promise
         eventId: event.id,
         programId: event.programId,
         organizationId: event.organizationId,
-        pointsEarned: 0,
-        balanceAfter: 0,
       });
     }
   };
