@@ -780,6 +780,33 @@ and resumable. The composite FK adds a constraint check on writes — measured i
 the benchmark. The `loyaltyos_app` role must never be granted `BYPASSRLS` — a CI
 test asserts this, and the boot guard enforces it at runtime.
 
+**Phase 3e fan-out benchmark (2026-12-13).** The post-commit fan-out worker
+(`events.fanout`, BullMQ) runs the tier/badge/notification writes as one
+transaction per event. Measured against the compiled `dist` bundle
+(`NODE_ENV=production`, `LOG_LEVEL=warn`, `connection_limit=20`,
+`RATE_LIMIT_DISABLED=1`), Docker Postgres + Redis, 50 round-robin members, C10/C20
+closed-loop (`apps/api/benchmark/events.js`), `TENANCY_RLS=off` and `audit`, 5-minute
+sustained runs. The worker runs at BullMQ's default **concurrency 1** (`createWorker`
+passes no `concurrency`).
+
+| Mode  | C10 ingress (req/s) | C20 ingress (req/s) | fan-out throughput (events/s) | backlog after 5 min (C10 / C20) | p95 commit→fan-out (C10 / C20) |
+| ----- | ------------------- | ------------------- | ----------------------------- | ------------------------------- | ------------------------------ |
+| off   | 873 (p95 16 ms)     | 982 (p95 28 ms)     | ~33 idle / ~17 under load     | 262k / 295k                     | — / —                          |
+| audit | 784 (p95 17 ms)     | 834 (p95 31 ms)     | ~9 idle / ~15 under load      | 236k / 247k                     | 430 s / 608 s                  |
+
+**Finding: the fan-out worker is the bottleneck, not the API.** At BullMQ's default
+concurrency 1 the worker sustains only ~9–33 fan-out events/s against ~780–980
+events/s of ingress, so the queue grows unboundedly — 236k–295k jobs after a
+5-minute run — and the commit→fan-out lag is unbounded. Even for events that _do_
+complete during the run, the p95 lag is 7–10 minutes (430 s `audit` C10, 608 s
+`audit` C20); the still-queued tail is arbitrarily longer. The worker is
+I/O-latency bound, not CPU bound: it uses only ~0.6 (`off`) / ~0.8 (`audit`) of one
+core while falling ~50× behind. `audit` adds ~4.5× CPU per fan-out event
+(82.7 ms vs 18.2 ms) from the per-transaction `set_config`, but serialization is
+the dominant factor — raising BullMQ `concurrency` (with a matching
+`WORKER_DB_POOL_SIZE`) scales fan-out roughly linearly until the database becomes
+the limit.
+
 ---
 
 ## 7. Rollout as small PRs (tests per PR)
