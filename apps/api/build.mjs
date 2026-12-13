@@ -20,7 +20,7 @@ const externalizeThirdParty = {
 };
 
 const result = await build({
-  entryPoints: ["src/index.ts", "src/tenancy-provision.ts"],
+  entryPoints: ["src/index.ts", "src/tenancy-provision.ts", "src/worker.ts"],
   outdir: "dist",
   bundle: true,
   platform: "node",

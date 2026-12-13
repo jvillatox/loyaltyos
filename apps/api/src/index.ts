@@ -58,17 +58,22 @@ try {
   await app.listen({ port, host });
   app.log.info(`Server running on http://${host}:${String(port)}`);
 
-  // Start workers after HTTP server is listening
-  startEventFanoutWorker();
-  startEventFanoutSweepWorker();
-  startNotificationsWorker();
-  startGiftCardGenerateWorker();
-  startGiftCardExpireWorker();
-  startOutstandingBalanceWorker();
-  startMemberTokenCleanupWorker();
-  startPointAdjustmentExpiryWorker();
-  startPointsSettlementWorker();
-  startPointsExpiryWorker();
+  // Start workers after HTTP server is listening. Inline workers are the default
+  // (single-process deployment); START_INLINE_WORKERS=false offloads them to a
+  // dedicated worker process (worker.ts / dist/worker.js) so request-path CPU can
+  // be measured independently of the background fan-out.
+  if (process.env.START_INLINE_WORKERS !== "false") {
+    startEventFanoutWorker();
+    startEventFanoutSweepWorker();
+    startNotificationsWorker();
+    startGiftCardGenerateWorker();
+    startGiftCardExpireWorker();
+    startOutstandingBalanceWorker();
+    startMemberTokenCleanupWorker();
+    startPointAdjustmentExpiryWorker();
+    startPointsSettlementWorker();
+    startPointsExpiryWorker();
+  }
   await scheduleGiftCardExpiration();
   await scheduleOutstandingBalanceRefresh();
   await scheduleEventFanoutSweep();
