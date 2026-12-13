@@ -192,12 +192,16 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   });
 
   // Rate limiting — global default, keyed per credential so one token (or API
-  // key) cannot be used to bypass the limit of another.
-  await app.register(rateLimit, {
-    max: 1000,
-    timeWindow: "1 minute",
-    keyGenerator: buildRateLimitKey,
-  });
+  // key) cannot be used to bypass the limit of another. RATE_LIMIT_DISABLED
+  // skips registration entirely (load tests only — the endpoint caps would
+  // otherwise throttle a closed-loop benchmark to their per-minute ceiling).
+  if (process.env.RATE_LIMIT_DISABLED !== "1") {
+    await app.register(rateLimit, {
+      max: 1000,
+      timeWindow: "1 minute",
+      keyGenerator: buildRateLimitKey,
+    });
+  }
 
   await app.register(swagger, {
     openapi: {
