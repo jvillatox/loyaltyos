@@ -16,4 +16,13 @@ data:
   {{- end }}
   TENANCY_RLS: {{ .Values.tenancy.rlsMode | default "off" | quote }}
   REDIS_URL: {{ include "loyaltyos.redisUrl" . | quote }}
+  {{- if .Values.bullmqWorker.enabled }}
+  # A dedicated BullMQ worker deployment consumes the fan-out queue, so the API
+  # must not also run inline workers (that would double the connection budget).
+  START_INLINE_WORKERS: "false"
+  FANOUT_WORKER_CONCURRENCY: {{ .Values.bullmqWorker.concurrency | default 10 | quote }}
+  {{- if .Values.bullmqWorker.dbPoolSize }}
+  WORKER_DB_POOL_SIZE: {{ .Values.bullmqWorker.dbPoolSize | quote }}
+  {{- end }}
+  {{- end }}
 {{- end }}

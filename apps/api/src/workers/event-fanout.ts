@@ -1,10 +1,15 @@
 import { processEventFanout, sweepStaleFanouts } from "../lib/event-fanout.js";
 import { createWorker } from "../lib/queue.js";
+import { resolveFanoutWorkerConcurrency } from "../lib/worker-config.js";
 
 export function startEventFanoutWorker(): void {
-  createWorker("events.fanout", async (job) => {
-    await processEventFanout(job);
-  });
+  createWorker(
+    "events.fanout",
+    async (job) => {
+      await processEventFanout(job);
+    },
+    { concurrency: resolveFanoutWorkerConcurrency() },
+  );
 
   console.log("[Worker] Event fan-out worker started");
 }
