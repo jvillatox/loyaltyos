@@ -10,7 +10,6 @@
     "lint": "eslint src/",
     "test": "vitest run",
     "test:mcp": "vitest run src/__tests__/mcp.e2e.test.ts",
-    "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:reset": "prisma migrate reset --force",
     "db:seed": "tsx prisma/seed.ts",
