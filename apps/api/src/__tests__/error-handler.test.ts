@@ -43,7 +43,7 @@ import type { FastifyInstance } from "fastify";
 
 import { buildApp } from "../app.js";
 import { LoyaltyError } from "../lib/errors.js";
-import { localizeMessage } from "../lib/error-handler.js";
+import { localizeMessage, mapError } from "../lib/error-handler.js";
 
 let app: FastifyInstance;
 
@@ -88,6 +88,33 @@ describe("localizeMessage — prototype-safe lookup", () => {
 
   it("returns the code for unknown error codes", () => {
     expect(localizeMessage("UNKNOWN_CODE_XYZ", "es-MX")).toBe("UNKNOWN_CODE_XYZ");
+  });
+});
+
+describe("mapError — database unavailability", () => {
+  const p2028 = Object.assign(new Error("Unable to start a transaction in the given time"), {
+    code: "P2028",
+  });
+  const p2024 = Object.assign(new Error("Timed out fetching a new connection from the pool"), {
+    code: "P2024",
+  });
+
+  it("maps Prisma P2028 (transaction start timeout) to 503 DATABASE_UNAVAILABLE", () => {
+    const { status, body } = mapError(p2028, "en-US");
+    expect(status).toBe(503);
+    expect(body.error.code).toBe("DATABASE_UNAVAILABLE");
+  });
+
+  it("maps Prisma P2024 (connection pool timeout) to 503 DATABASE_UNAVAILABLE", () => {
+    const { status, body } = mapError(p2024, "en-US");
+    expect(status).toBe(503);
+    expect(body.error.code).toBe("DATABASE_UNAVAILABLE");
+  });
+
+  it("still maps an unknown error to 500 INTERNAL_ERROR", () => {
+    const { status, body } = mapError(new Error("boom"), "en-US");
+    expect(status).toBe(500);
+    expect(body.error.code).toBe("INTERNAL_ERROR");
   });
 });
 

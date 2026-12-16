@@ -65,6 +65,7 @@ import {
 import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 import { ZodError } from "zod";
 
+import { getBusinessMetrics } from "./business-metrics.js";
 import { LoyaltyError } from "./errors.js";
 
 const CATALOGS: Record<SupportedLocale, Record<string, unknown>> = {
@@ -100,7 +101,7 @@ function getLocale(req: FastifyRequest): SupportedLocale {
   return resolveLocale({ acceptLanguage });
 }
 
-function mapError(
+export function mapError(
   err: FastifyError | Error | LoyaltyError,
   locale: SupportedLocale,
 ): { status: number; body: { error: ApiError } } {
@@ -688,6 +689,23 @@ function mapError(
     };
   }
 
+  // Database unavailability — Prisma pool exhaustion. P2024 is "timed out fetching
+  // a new connection from the pool", P2028 is "unable to start a transaction in
+  // the given time" (transaction maxWait). A transient capacity error, not a bug:
+  // map to 503 so the client can retry with backoff, and the process keeps serving.
+  const dbCode = (err as { code?: string }).code;
+  if (dbCode === "P2024" || dbCode === "P2028") {
+    return {
+      status: 503,
+      body: {
+        error: {
+          code: "DATABASE_UNAVAILABLE",
+          message: localizeMessage("DATABASE_UNAVAILABLE", locale),
+        },
+      },
+    };
+  }
+
   // Fastify validation
   const fastifyErr = err as FastifyError;
   if (fastifyErr.statusCode) {
@@ -723,7 +741,12 @@ export async function errorHandler(
 ): Promise<void> {
   const locale = getLocale(_req);
   const { status, body } = mapError(err, locale);
-  if (status === 500) {
+  if (body.error.code === "DATABASE_UNAVAILABLE") {
+    getBusinessMetrics().databaseUnavailableTotal.inc({
+      code: (err as { code?: string }).code ?? "UNKNOWN",
+    });
+  }
+  if (status >= 500) {
     _req.log.error(err);
   }
   await reply.status(status).send(body);
