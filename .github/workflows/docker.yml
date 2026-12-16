@@ -11,10 +11,11 @@ permissions:
 
 jobs:
   build:
-    name: Build & Push
-    runs-on: ubuntu-latest
+    name: Build & Push (${{ matrix.image.name }} / ${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
         image:
           - name: api
@@ -23,13 +24,50 @@ jobs:
             dockerfile: apps/admin/Dockerfile
           - name: portal
             dockerfile: apps/portal/Dockerfile
+        arch: [amd64, arm64]
 
     steps:
       - uses: actions/checkout@v7
 
       - uses: docker/setup-buildx-action@v4
 
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Build each architecture on its native runner (no QEMU). Each leg pushes
+      # a single-platform image under a sha+arch tag; the merge job assembles
+      # them into the final multi-arch manifest.
+      - name: Build and push per-arch image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.image.dockerfile }}
+          push: true
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          tags: ghcr.io/${{ github.repository_owner }}/loyaltyos-${{ matrix.image.name }}:${{ github.sha }}-${{ matrix.arch }}
+          cache-from: type=gha,scope=${{ matrix.image.name }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-${{ matrix.arch }}
+
+  merge:
+    name: Merge multi-arch manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [build]
+    strategy:
+      matrix:
+        image:
+          - name: api
+          - name: admin
+          - name: portal
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
 
       - uses: docker/login-action@v4
         with:
@@ -49,13 +87,17 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=sha,format=short
 
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: ${{ matrix.image.dockerfile }}
-          push: true
-          platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Create multi-arch manifest
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/${{ github.repository_owner }}/loyaltyos-${{ matrix.image.name }}"
+          readarray -t tags <<< "${TAGS}"
+          args=()
+          for tag in "${tags[@]}"; do
+            [ -n "${tag}" ] && args+=(--tag "${tag}")
+          done
+          docker buildx imagetools create "${args[@]}" \
+            "${repo}:${{ github.sha }}-amd64" \
+            "${repo}:${{ github.sha }}-arm64"
