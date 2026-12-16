@@ -20,6 +20,7 @@ import {
 import { scheduleMemberTokenCleanup } from "./lib/member-session-token-setup.js";
 import { schedulePointAdjustmentExpiry } from "./lib/point-adjustment-setup.js";
 import { schedulePointsExpiry, schedulePointsSettlement } from "./lib/points-job-setup.js";
+import { installProcessGuards } from "./lib/process-guard.js";
 import { createQueue } from "./lib/queue.js";
 import { forEachLegacyProgram, forEachOrganization } from "./lib/tenancy-sweeps.js";
 import { startEventFanoutSweepWorker, startEventFanoutWorker } from "./workers/event-fanout.js";
@@ -34,6 +35,12 @@ import { startPointAdjustmentExpiryWorker } from "./workers/point-adjustments.js
 import { startPointsExpiryWorker, startPointsSettlementWorker } from "./workers/points-jobs.js";
 
 const app = await buildApp();
+
+// Fail loudly (log + metric) instead of crashing silently on a background
+// fire-and-forget rejection or a stray uncaught exception (docs/design/tenancy.md §6).
+installProcessGuards((err, context) => {
+  app.log.error({ err }, context);
+});
 
 // Register the deprecated APPRECIO_* env fallback (single-program installs only).
 await setupApprecioFallback();

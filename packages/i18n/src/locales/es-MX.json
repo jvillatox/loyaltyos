@@ -601,7 +601,8 @@
     "ADJUST_COMMENT_REQUIRED": "Se requiere un comentario de al menos 10 caracteres",
     "ADJUST_SELF_DECIDE": "No puedes decidir sobre tus propios ajustes",
     "API_KEY_REVOKED": "La clave ya fue revocada y no se puede rotar",
-    "TENANCY_SCOPE_CHANGED": "Tu organización o programa cambió. Se actualizó tu vista."
+    "TENANCY_SCOPE_CHANGED": "Tu organización o programa cambió. Se actualizó tu vista.",
+    "DATABASE_UNAVAILABLE": "La base de datos no está disponible temporalmente. Intenta de nuevo."
   },
   "pointAdjustments": {
     "title": "Ajustes de puntos",

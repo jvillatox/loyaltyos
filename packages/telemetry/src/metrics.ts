@@ -100,6 +100,10 @@ export interface BusinessMetrics {
   // Fan-out
   fanoutEnqueueFailureTotal: Counter;
   fanoutEarnTransactionMissingTotal: Counter;
+  // Failure guards
+  databaseUnavailableTotal: Counter;
+  afterCommitFailureTotal: Counter;
+  unhandledRejectionTotal: Counter;
 }
 
 export function createBusinessMetrics(registry: Registry): BusinessMetrics {
@@ -258,6 +262,27 @@ export function createBusinessMetrics(registry: Registry): BusinessMetrics {
     registers: [registry],
   });
 
+  const databaseUnavailableTotal = new Counter({
+    name: "loyaltyos_database_unavailable_total",
+    help: "Number of requests that failed because the connection pool was exhausted (Prisma P2024/P2028), mapped to 503",
+    labelNames: ["code"] as unknown as string[],
+    registers: [registry],
+  });
+
+  const afterCommitFailureTotal = new Counter({
+    name: "loyaltyos_after_commit_failure_total",
+    help: "Number of post-commit (after-commit) tasks that rejected",
+    labelNames: ["context"] as unknown as string[],
+    registers: [registry],
+  });
+
+  const unhandledRejectionTotal = new Counter({
+    name: "loyaltyos_unhandled_rejection_total",
+    help: "Number of unhandled promise rejections and uncaught exceptions observed by the process guard",
+    labelNames: ["kind"] as unknown as string[],
+    registers: [registry],
+  });
+
   return {
     pointsEarnedTotal,
     pointsRedeemedTotal,
@@ -281,6 +306,9 @@ export function createBusinessMetrics(registry: Registry): BusinessMetrics {
     sweepLegacyProgramTotal,
     fanoutEnqueueFailureTotal,
     fanoutEarnTransactionMissingTotal,
+    databaseUnavailableTotal,
+    afterCommitFailureTotal,
+    unhandledRejectionTotal,
   };
 }
 

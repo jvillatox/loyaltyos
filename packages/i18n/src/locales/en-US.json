@@ -601,7 +601,8 @@
     "ADJUST_COMMENT_REQUIRED": "A comment of at least 10 characters is required",
     "ADJUST_SELF_DECIDE": "You cannot decide on your own adjustments",
     "API_KEY_REVOKED": "This key was already revoked and cannot be rotated",
-    "TENANCY_SCOPE_CHANGED": "Your organization or program changed. Your view has been refreshed."
+    "TENANCY_SCOPE_CHANGED": "Your organization or program changed. Your view has been refreshed.",
+    "DATABASE_UNAVAILABLE": "The database is temporarily unavailable. Please retry."
   },
   "pointAdjustments": {
     "title": "Point adjustments",

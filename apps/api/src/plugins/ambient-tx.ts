@@ -11,6 +11,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import fp from "fastify-plugin";
 
 import { prisma } from "../db.js";
+import { getBusinessMetrics } from "../lib/business-metrics.js";
 
 // Prototype A tenancy (docs/design/tenancy.md §6): one ambient transaction per
 // request for an opt-in set of high-volume, database-only routes. The ambient
@@ -133,14 +134,32 @@ function ambientTxPluginImpl(app: FastifyInstance): void {
     const handle = ambientTxHandles.get(request);
     if (!handle) return;
     handle.gatingResolve();
-    await handle.completion;
+    try {
+      await handle.completion;
+    } catch (err) {
+      // The ambient transaction failed to commit (or to open). Re-throw so the
+      // error handler maps it: pool exhaustion (P2024/P2028) → 503, anything else
+      // → 500. Log here with the ambient-transaction context (the error handler
+      // also logs the 5xx, but without this framing). The client must see a clear
+      // code — never a 2xx — and the process must stay alive. The after-commit
+      // tasks are discarded on rollback, so the drain below is skipped.
+      request.log.error({ err }, "ambient transaction failed to commit");
+      throw err;
+    }
     // Commit succeeded: run the after-commit tasks. Fire-and-forget (not awaited)
-    // so the response is not blocked; each task handles its own errors. The tasks
-    // run after the request's tenant scope has ended and after the ambient
-    // transaction has committed, so re-establish the tenant context and clear the
-    // ambient slot — otherwise they would route onto the committed transaction.
+    // so the response is not blocked. Each task runs after the request's tenant
+    // scope has ended and after the ambient transaction has committed, so
+    // re-establish the tenant context and clear the ambient slot — otherwise they
+    // would route onto the committed transaction. A rejection is caught, logged,
+    // and counted so it never becomes an unhandled rejection that crashes the
+    // process (previously `void runWithTenant(...)` had no `.catch`).
     for (const task of handle.afterCommit) {
-      void runWithTenant(handle.tenant, () => runDetached(task));
+      void Promise.resolve(runWithTenant(handle.tenant, () => runDetached(task))).catch(
+        (err: unknown) => {
+          getBusinessMetrics().afterCommitFailureTotal.inc({ context: "ambient-drain" });
+          request.log.error({ err }, "after-commit task rejected");
+        },
+      );
     }
   });
 

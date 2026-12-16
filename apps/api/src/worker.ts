@@ -11,6 +11,7 @@ import {
 // Must be first — initializes OpenTelemetry before any module creates connections
 await initTracing("loyaltyos-worker");
 
+import { installProcessGuards } from "./lib/process-guard.js";
 import { closeQueueConnection } from "./lib/queue.js";
 import { startEventFanoutSweepWorker, startEventFanoutWorker } from "./workers/event-fanout.js";
 import {
@@ -22,6 +23,12 @@ import { startMemberTokenCleanupWorker } from "./workers/member-session-tokens.j
 import { startNotificationsWorker } from "./workers/notifications.js";
 import { startPointAdjustmentExpiryWorker } from "./workers/point-adjustments.js";
 import { startPointsExpiryWorker, startPointsSettlementWorker } from "./workers/points-jobs.js";
+
+// Fail loudly (log + metric) instead of crashing silently on a background
+// fire-and-forget rejection or a stray uncaught exception.
+installProcessGuards((err, context) => {
+  console.error(context, err);
+});
 
 // Metrics
 const metricsRegistry = createMetricsRegistry();

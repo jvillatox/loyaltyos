@@ -64,6 +64,17 @@ describe("ambient transaction scope (runWithAmbientTx / getAmbientTx / runAfterC
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
+  it("runAfterCommit off mode catches a rejected task so it never goes unhandled", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      runAfterCommit(() => Promise.reject(new Error("off-mode task failed")));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(consoleError).toHaveBeenCalledTimes(1);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it("runAfterCommit enqueues (does not run) inside an ambient scope", async () => {
     const afterCommit: (() => void)[] = [];
     const fn = vi.fn();

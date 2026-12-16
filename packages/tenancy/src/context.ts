@@ -94,7 +94,16 @@ export function getAmbientTx(): Prisma.TransactionClient | undefined {
 export function runAfterCommit(fn: AfterCommitTask): void {
   const scope = ambientTxStorage.getStore();
   if (!scope) {
-    void fn();
+    // Off mode (no ambient transaction): run immediately. Fire-and-forget, but a
+    // rejection must never go unhandled — that would crash the process on Node's
+    // default throw policy. Log as a last resort; the API's own drain attaches a
+    // richer handler with metrics, and the process guard is the final safety net.
+    const result = fn();
+    if (isThenable(result)) {
+      result.catch((err: unknown) => {
+        console.error("[tenancy] after-commit task rejected (off mode):", err);
+      });
+    }
     return;
   }
   scope.afterCommit.push(fn);
