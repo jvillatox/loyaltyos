@@ -20,7 +20,11 @@ const prisma = createPrismaClient({ connectionString: url });
 
 const PROGRAM = "prog_dev";
 const BENCH_KEY = "bench-key";
-const TARGET_MEMBERS = 50;
+// Number of round-robin member ids to write to members.json (and ensure exist).
+// The DB keeps every member ever created; members.json holds the first N by id,
+// so a run can target a small "hot members" set (50) or a realistic set (5000)
+// without deleting rows.
+const TARGET_MEMBERS = Number(process.env.TARGET_MEMBERS ?? 50);
 
 async function main(): Promise<void> {
   const program = await prisma.program.findUniqueOrThrow({ where: { id: PROGRAM } });
@@ -71,6 +75,7 @@ async function main(): Promise<void> {
     where: { programId: PROGRAM },
     select: { id: true },
     orderBy: { id: "asc" },
+    take: TARGET_MEMBERS,
   });
   writeFileSync(
     new URL("./members.json", import.meta.url),
