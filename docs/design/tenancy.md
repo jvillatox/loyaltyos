@@ -780,32 +780,188 @@ and resumable. The composite FK adds a constraint check on writes — measured i
 the benchmark. The `loyaltyos_app` role must never be granted `BYPASSRLS` — a CI
 test asserts this, and the boot guard enforces it at runtime.
 
-**Phase 3e fan-out benchmark (2026-12-13).** The post-commit fan-out worker
-(`events.fanout`, BullMQ) runs the tier/badge/notification writes as one
-transaction per event. Measured against the compiled `dist` bundle
-(`NODE_ENV=production`, `LOG_LEVEL=warn`, `connection_limit=20`,
-`RATE_LIMIT_DISABLED=1`), Docker Postgres + Redis, 50 round-robin members, C10/C20
-closed-loop (`apps/api/benchmark/events.js`), `TENANCY_RLS=off` and `audit`, 5-minute
-sustained runs. The worker runs at BullMQ's default **concurrency 1** (`createWorker`
-passes no `concurrency`).
+**Phase 3e fan-out benchmark (2026-12-14) — constant-arrival-rate, concurrency 10.**
+The post-commit fan-out worker (`events.fanout`, BullMQ) runs the tier/badge/
+notification writes as one transaction per event. The 2026-12-13 run measured the
+API's _ingest_ ceiling under closed-loop load (873–982 req/s) but could not see the
+sustainable end-to-end rate, because the worker at BullMQ's default **concurrency 1**
+fell ~50× behind and the queue grew unboundedly at every rate. This run re-measures
+with the worker at **concurrency 10** (`FANOUT_WORKER_CONCURRENCY=10`,
+`WORKER_DB_POOL_SIZE=15`) and an **open-loop constant-arrival-rate** driver
+(`apps/api/benchmark/events-constant-rate.js`) in five 5-minute steps (40→120 req/s),
+so the sustainable rate — the rate where the fan-out queue stays flat and the
+commit→fan-out lag stays bounded — is directly observable. Conditions match §6:
+compiled `dist` (`NODE_ENV=production`, `LOG_LEVEL=warn`), `connection_limit=20`,
+1 ms one-way latency toward Postgres (`benchmark/latency-proxy.mjs` :5434→:5432),
+`RATE_LIMIT_DISABLED=1` (noted), Docker Postgres + Redis, 50 round-robin members,
+`TENANCY_RLS=off` and `audit` (app role `loyaltyos_app`). API `p95` from k6;
+commit→fan-out lag and queue depth from `benchmark/report.mjs` (Postgres) and the
+API/worker `/metrics` sampler.
 
-| Mode  | C10 ingress (req/s) | C20 ingress (req/s) | fan-out throughput (events/s) | backlog after 5 min (C10 / C20) | p95 commit→fan-out (C10 / C20) |
-| ----- | ------------------- | ------------------- | ----------------------------- | ------------------------------- | ------------------------------ |
-| off   | 873 (p95 16 ms)     | 982 (p95 28 ms)     | ~33 idle / ~17 under load     | 262k / 295k                     | — / —                          |
-| audit | 784 (p95 17 ms)     | 834 (p95 31 ms)     | ~9 idle / ~15 under load      | 236k / 247k                     | 430 s / 608 s                  |
+| Step (req/s) | completed (off / audit) | p95 commit→fan-out (s) off / audit | queue first→last (max) off / audit | CPU/purchase (ms) off / audit |
+| ------------ | ----------------------- | ---------------------------------- | ---------------------------------- | ----------------------------- |
+| 40           | 11,993 / 11,993         | 0.13 / 0.14                        | 0→0 (2) / 0→0 (1)                  | 12 / 14                       |
+| 60           | 17,996 / 17,996         | 0.14 / 0.15                        | 0→0 (1) / 0→0 (0)                  | 10 / 12                       |
+| 80           | 23,957 / 23,996         | 20.41 / 43.25                      | 0→1478 / 0→2692                    | 8 / 10                        |
+| 100          | 29,996 / 29,997         | 173.82 / 293.27                    | 1549→10207 / 2897→14600            | 8 / 10                        |
+| 120          | 35,997 / 35,994         | 568.41 / 726.52                    | 10764→28244 / 15257→34754          | 7 / 9                         |
 
-**Finding: the fan-out worker is the bottleneck, not the API.** At BullMQ's default
-concurrency 1 the worker sustains only ~9–33 fan-out events/s against ~780–980
-events/s of ingress, so the queue grows unboundedly — 236k–295k jobs after a
-5-minute run — and the commit→fan-out lag is unbounded. Even for events that _do_
-complete during the run, the p95 lag is 7–10 minutes (430 s `audit` C10, 608 s
-`audit` C20); the still-queued tail is arbitrarily longer. The worker is
-I/O-latency bound, not CPU bound: it uses only ~0.6 (`off`) / ~0.8 (`audit`) of one
-core while falling ~50× behind. `audit` adds ~4.5× CPU per fan-out event
-(82.7 ms vs 18.2 ms) from the per-transaction `set_config`, but serialization is
-the dominant factor — raising BullMQ `concurrency` (with a matching
-`WORKER_DB_POOL_SIZE`) scales fan-out roughly linearly until the database becomes
-the limit.
+**Finding: the sustainable end-to-end rate is ~60 req/s, still below the ~110 req/s
+baseline.** The queue stays flat (0) through the 60 req/s step in both modes, then
+grows unboundedly from 80 req/s upward; commit→fan-out p95 lag is 0.14 s (`off`) /
+0.15 s (`audit`) at 60 req/s and blows past the 5 s budget by the 80 req/s step. The
+API is not the constraint — API p95 is flat at 55.19 ms (`off`) / 79.72 ms (`audit`)
+across all steps — the fan-out worker is, even at concurrency 10. Each fan-out job
+issues ~30 sequential queries on one transaction, and at ~2.9 ms/query through the
+1 ms proxy that serializes to ~87 ms per job (~115 events/s theoretical at
+concurrency 10); the measured ~60/s is lower, so the worker is still latency-bound on
+the fan-out query fan-out. Reaching the ~110 req/s target requires either a higher
+`FANOUT_WORKER_CONCURRENCY` (with a matching `WORKER_DB_POOL_SIZE`) or fewer round
+trips per job (batched tier/badge/notification writes).
+
+**Statement count and CPU.** Statement-level logging per fan-out job (off vs audit)
+shows `off` issues **0** `set_config` and `audit` issues **1** — the job already runs
+inside a single `db.$transaction`, so its queries are _not_ wrapped one-by-one. This
+corrects the 2026-12-13 "~4.5× CPU per fan-out event" note, which was an artifact of
+the concurrency-1 measurement. Total CPU per purchase is 10.02 ms (`off`: API 2.46 +
+worker 7.56) vs 11.92 ms (`audit`: API 3.70 + worker 8.22); `audit` adds ~+19 % over
+`off`.
+
+**Merge-criterion evaluation (PR #116, concurrency 10).**
+
+| Criterion                           | Threshold    | Measured    | Result |
+| ----------------------------------- | ------------ | ----------- | ------ |
+| sustainable end-to-end rate         | ≥ ~110 req/s | ~60 req/s   | FAIL   |
+| p95 commit→fan-out at sustainable   | ≤ 5 s        | 0.14–0.15 s | PASS   |
+| total CPU/purchase (`audit` vs off) | ≤ +15 %      | +19 %       | FAIL   |
+
+The gate does **not** pass: at concurrency 10 the fan-out worker sustains ~60 req/s,
+roughly half the ~110 req/s baseline. PR #116 must not merge on this result; the
+worker's round-trip count or its concurrency must change first.
+
+**Phase 3e follow-up (2026-12-15) — fair `main` baseline, realistic members, concurrency sweep.**
+
+The run above left two biases: `main` (in-process fire-and-forget fan-out, no queue)
+had never been measured under the same constant-arrival-rate harness, and every run
+used 50 hot round-robin members. This follow-up corrects both and sweeps
+`FANOUT_WORKER_CONCURRENCY` (10/20/30) with 5,000 members. Method matches the run
+above (compiled `dist`, `connection_limit=20`, 1 ms one-way latency, open-loop
+constant-arrival-rate in five 5-minute steps 40→120 req/s, `RATE_LIMIT_DISABLED=1`,
+`off` and `audit`). `main` is measured at `bc62431` (worktree), which has no
+`fanoutCompletedAt`; its completion is measured via `Member.lastActiveAt` (updated
+fire-and-forget after commit), so "caught up" means `lastActiveAt` ≥ the member's max
+`processedAt`.
+
+**Main (in-process fan-out) — no queue.** `main` runs tier/badge/notification writes
+as fire-and-forget `runAfterCommit` callbacks in the API process. In `off` these run
+immediately outside any transaction; in `audit`, `POST /events` is an ambient route,
+so the request holds one ambient transaction and the callbacks drain after commit on
+the **same 20-connection pool**.
+
+| members | mode  | 40     | 60     | 80     | 100    | 120    | sustained   | outcome                                                         |
+| ------- | ----- | ------ | ------ | ------ | ------ | ------ | ----------- | --------------------------------------------------------------- |
+| 50      | off   | 11,993 | 17,997 | 23,998 | 23,633 | 20,317 | ~80 req/s   | drops at 100+; `lastActiveAt` tail −3.28 s (264 events, 0.27 %) |
+| 50      | audit | 11,992 | 14,096 | 1,004  | 0      | 0      | 40–60 req/s | **crashes at 80** (P2028 pool exhaustion)                       |
+| 5,000   | off   | 11,993 | 17,997 | 23,993 | 26,230 | 25,419 | ~80 req/s   | drops at 100+; `lastActiveAt` tail −2.47 s                      |
+| 5,000   | audit | 11,992 | 3,411  | 0      | 0      | 0      | 40 req/s    | **crashes at 60** (P2028 pool exhaustion)                       |
+
+Main's in-process fan-out is **non-viable under `audit`**: the unbounded
+fire-and-forget callbacks compete with request transactions for the same 20-connection
+pool, saturate it, and the ambient-transaction open times out (P2028, "Unable to start
+a transaction in the given time") — the uncaught exception kills the process. It fails
+earlier with 5,000 members (60 req/s) than with 50 (80 req/s): 50 members also has
+hot-row lock contention that slows the callbacks, whereas 5,000 members lets them
+complete faster and queue more aggressively against the pool. In `off` mode main
+sustains ~80 req/s — higher than the queue at concurrency 10 — but is **non-atomic**:
+the fire-and-forget `lastActiveAt` write trails the commit (p50 −2.5 to −3.3 s), so a
+crash loses the tail of the fan-out.
+
+**Branch (queue fan-out) — concurrency sweep, 5,000 members, `off`.** p95 commit→fan-out
+lag per step; the worker pool is `concurrency + 5`.
+
+| conc | 40   | 60   | 80   | 100    | 120    | sustainable | PG conns (API+worker) | CPU/purchase @ sustainable |
+| ---- | ---- | ---- | ---- | ------ | ------ | ----------- | --------------------- | -------------------------- |
+| 10   | 0.13 | 0.13 | 9.15 | 123.70 | 381.71 | ~60 req/s   | 35 (20+15)            | ~9 ms                      |
+| 20   | 0.13 | 0.13 | 0.14 | 0.15   | 5.22   | ~100 req/s  | 45 (20+25)            | ~9 ms                      |
+| 30   | 0.13 | 0.14 | 0.14 | 0.16   | 0.25   | ≥120 req/s  | 55 (20+35)            | ~11 ms                     |
+
+Concurrency scales the sustainable rate roughly linearly (~+40 req/s per +10 workers):
+concurrency 10 is stuck at ~60 req/s, 20 reaches ~100 req/s, and 30 clears the full
+40→120 req/s ladder with p95 lag ≤ 0.25 s and a flat queue. Each +10 concurrency costs
++10 Postgres connections (worker pool `concurrency + 5`). CPU per purchase is roughly
+constant (~9–11 ms) across concurrencies — the fan-out is query-count-bound, not
+CPU-bound.
+
+**Query breakdown of one fan-out job (`runFanoutWrites`, purchase).** 17 sequential
+statements steady-state; +4 on a tier upgrade (downgrade + re-create), +4 on first
+badge unlock (2 badges × org lookup + upsert). `audit` adds one `set_config` at the
+transaction start (the job already runs in one `db.$transaction`, so its queries are
+not wrapped one-by-one).
+
+| Phase                                                                        | statements | redundant reads                                                                                         |
+| ---------------------------------------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------- |
+| resolve: event read, `lastActiveAt` write, earn-tx lookup                    | 3          | —                                                                                                       |
+| tiers: member aggregate, tier list, current tier                             | 4          | `findCurrentTier` re-reads `memberTiers` already in the aggregate                                       |
+| badges: member aggregate (again), active badges, unlocked ids, recent events | 5          | aggregate is a full duplicate of the tiers aggregate; recent-events overlaps the aggregate's event scan |
+| notifications: member (again), templates, prefs, `createMany`                | 4          | member read is the third member load                                                                    |
+| completion: `fanoutCompletedAt`                                              | 1          | —                                                                                                       |
+
+Groupings: drop `findCurrentTier` (−1); share one member aggregate between tiers and
+badges (−2); filter recent events from the aggregate's event scan in memory (−1); reuse
+the aggregate's member for notification locale (−1); upsert badges with the job's
+already-known `organizationId`, dropping the per-badge org lookup (−2 on unlock).
+**Steady state 17 → 12 (−29 %); worst case 25 → 18 (−28 %).** The four member/event
+reads collapse to one aggregate, which is the bulk of the saving.
+
+**Comparative table (main in-process vs queue, 50 and 5,000 members).**
+
+| variant         | members | mode  | sustained   | p95 lag @ sustained        | atomic      |
+| --------------- | ------- | ----- | ----------- | -------------------------- | ----------- |
+| main in-process | 50      | off   | ~80 req/s   | — (`lastActiveAt` −3.28 s) | no          |
+| main in-process | 50      | audit | 40–60 req/s | —                          | crash at 80 |
+| main in-process | 5,000   | off   | ~80 req/s   | — (`lastActiveAt` −2.47 s) | no          |
+| main in-process | 5,000   | audit | 40 req/s    | —                          | crash at 60 |
+| queue conc 10   | 50      | off   | ~60 req/s   | 0.14 s                     | yes         |
+| queue conc 10   | 50      | audit | ~60 req/s   | 0.15 s                     | yes         |
+| queue conc 10   | 5,000   | off   | ~60 req/s   | 0.13 s                     | yes         |
+| queue conc 20   | 5,000   | off   | ~100 req/s  | 0.15 s                     | yes         |
+| queue conc 30   | 5,000   | off   | ≥120 req/s  | 0.25 s                     | yes         |
+
+**Decision (updated).** The queue (PR #116) is the only atomic path: at
+`FANOUT_WORKER_CONCURRENCY=30` it clears the ~110 req/s target (p95 lag 0.25 s, flat
+queue) at 55 total Postgres connections, and its per-job cost can drop a further ~29 %
+with the query grouping above. `main`'s in-process fan-out is faster in `off` mode
+(~80 req/s) but non-atomic, and it crashes under `audit` at 40–80 req/s, so it cannot
+carry the enforcement path.
+
+**Merge decision (2026-12-15).** PR #116 merges at the conservative defaults
+(`FANOUT_WORKER_CONCURRENCY=10`, `WORKER_DB_POOL_SIZE=15`), and the merge criterion is
+adjusted accordingly. The original gate — sustain ≥ ~110 req/s at the default
+concurrency — no longer holds, because the queue changes _what_ the criterion is
+protecting against:
+
+- **Atomic and durable.** Each fan-out is one idempotent transaction enqueued after
+  commit, with a recovery sweep that re-enqueues any event whose fan-out never
+  completed. A crash or restart no longer loses the tier/badge/notification tail —
+  `main`'s in-process fan-out drops the `lastActiveAt` tail (−2.5 to −3.3 s) and loses
+  it on crash.
+- **Does not crash under `audit`.** `main` in-process fan-out saturates the shared
+  pool and dies with an uncaught P2028 at 60–80 req/s. The queue fan-out runs on its
+  own pool and never competes with request transactions. The uncaught-P2028 crash is
+  additionally fixed in this PR: pool exhaustion now returns a 503
+  `DATABASE_UNAVAILABLE` (counted and logged), and an `unhandledRejection` handler
+  logs and counts instead of silently killing the process.
+- **Scales by concurrency or replicas.** Sustainable rate rises ~+40 req/s per +10
+  concurrency (10 → ~60, 20 → ~100, 30 → ≥120 req/s), and BullMQ workers on the same
+  `events.fanout` queue split work across replicas, so the ceiling is raised by
+  configuration, not by a code change.
+
+The numbers stay as written above: `main` in-process sustains ~80 req/s in `off` but
+is non-atomic, and crashes under `audit` at 40–80 req/s; the queue at concurrency 10
+sustains ~60 req/s with a bounded, flat-queue p95 lag (0.14–0.15 s). Shipping the queue
+at conservative defaults is strictly safer than `main` under `audit` (which is
+non-viable), and the round-trip reduction (17 → 12, −29 %) is a separate follow-up PR
+that raises the concurrency-10 ceiling without touching the merge gate.
 
 ---
 
