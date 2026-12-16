@@ -306,6 +306,11 @@ model MemberTier {
   @@index([tierId])
 }
 
+// Enforced by raw migration `20261213000000_member_tier_single_active` (a partial
+// unique index on `MemberTier(memberId) WHERE downgradedAt IS NULL`) — Prisma's
+// schema language cannot express partial indexes. It guarantees at most one active
+// tier per member so concurrent fan-out jobs converge instead of duplicating.
+
 enum CampaignType {
   BONUS_POINTS
   SPEND_AND_GET

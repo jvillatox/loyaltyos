@@ -3,6 +3,7 @@ import { createPrismaClient, loadDotEnv } from "@loyaltyos/db";
 import { createTenantPrismaClient, resolveTenantRlsMode } from "@loyaltyos/tenancy";
 
 import { getBusinessMetrics } from "./lib/business-metrics.js";
+import { resolveWorkerPoolSize } from "./lib/worker-config.js";
 
 // Re-exported for the DB-role integration tests, which call it explicitly to
 // make DATABASE_URL (and the owner URL/password) available at runtime.
@@ -47,16 +48,6 @@ function wrapTenant(base: PrismaClient): PrismaClient {
 }
 
 export const prisma = globalForPrisma.prisma ?? wrapTenant(basePrisma);
-
-// Background workers (BullMQ fan-out, sweeps) use a separate pool so their
-// queries never compete with the API's connection budget. The size is
-// configurable and conservative by default; see CHANGELOG.md's upgrade notes for
-// the total per-instance connection budget (API pool + worker pool).
-function resolveWorkerPoolSize(): number {
-  const raw = process.env.WORKER_DB_POOL_SIZE;
-  const value = raw === undefined || raw === "" ? 0 : Number(raw);
-  return Number.isInteger(value) && value > 0 ? value : 5;
-}
 
 const workerBasePrisma =
   globalForPrisma.workerBasePrisma ??

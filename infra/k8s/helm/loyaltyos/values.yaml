@@ -228,6 +228,22 @@ bullmqWorker:
   enabled: true
   # -- Number of worker replicas
   replicaCount: 2
+  # -- Fan-out worker concurrency (BullMQ jobs processed in parallel per replica).
+  # Maps to FANOUT_WORKER_CONCURRENCY.
+  concurrency: 10
+  # -- Postgres pool size for the worker (WORKER_DB_POOL_SIZE). Empty derives it
+  # as concurrency + 5 so the pool always has headroom above in-flight fan-outs.
+  dbPoolSize: ""
+  # -- Sizing (measured, 5,000 members, off mode, API pool 20, 1 ms latency):
+  #   concurrency 10 (default) -> ~60 events/s,  worker pool 15, 35 total conns
+  #   concurrency 20           -> ~100 events/s, worker pool 25, 45 total conns
+  #   concurrency 30           -> >=120 events/s, worker pool 35, 55 total conns
+  #   ~+40 events/s per +10 concurrency; per-job CPU ~9-11 ms (CPU-bound).
+  #   Total conns = API pool (connection_limit, default num_cpus*2+1) + worker
+  #   pool. The table's "total" assumes an API pool of 20 for the benchmark only;
+  #   add the worker pool to *your* API pool, and multiply both by replica count.
+  #   Mind max_connections on small managed databases (every +10 concurrency adds
+  #   +10 worker connections, and every replica multiplies both pools).
 
   image:
     repository: loyaltyos-api

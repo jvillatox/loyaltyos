@@ -11,7 +11,8 @@
 //       does not duplicate tier, badge, or notification);
 //   (d) a write that fails mid-way rolls the whole fan-out back and a retry
 //       converges without duplication;
-//   (e) two purchases for the same member converge on the correct final tier;
+//   (e) two concurrent purchases for the same member converge on a single
+//       active tier;
 //   (f) the sweep recovers a processed-but-unfanned event and re-enqueues a job
 //       that carries only identifiers (earn-time values are read back from the
 //       event's PointTransaction);
@@ -306,7 +307,7 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
     expect(afterRetry.fanoutCompletedAt).not.toBeNull();
   });
 
-  it("(e) two purchases for the same member converge on the correct final tier", async () => {
+  it("(e) two concurrent purchases for the same member converge on a single active tier", async () => {
     const memberId = `m_twopurchases_${suffix}`;
     await createMember(memberId, 0);
 
@@ -315,33 +316,41 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
     await createEarnTransaction(memberId, "ik-two-1", 60, 60);
     await createEarnTransaction(memberId, "ik-two-2", 60, 120);
 
-    // Each fan-out re-evaluates tier from the member's current totalEarned, which
-    // the earn path has already advanced before the fan-out is enqueued.
-    await owner.pointAccount.update({
-      where: { memberId },
-      data: { totalEarned: 60, balance: 60 },
-    });
-    await processEventFanout(makeJob(first), owner, async () => {});
-
+    // Both earn transactions have already advanced totalEarned to 120 before the
+    // fan-out jobs are enqueued, so both jobs re-evaluate tier against the same
+    // final balance. Under FANOUT_WORKER_CONCURRENCY > 1 they run in parallel and
+    // race on the check-then-act tier assignment (findCurrentTier → createMemberTier).
     await owner.pointAccount.update({
       where: { memberId },
       data: { totalEarned: 120, balance: 120 },
     });
-    await processEventFanout(makeJob(second), owner, async () => {});
+
+    // Real concurrency: run both jobs at once. The partial unique index on active
+    // tiers (MemberTier(memberId) WHERE downgradedAt IS NULL) makes the loser of the
+    // race fail with a unique violation (P2002); BullMQ would retry it, so we mirror
+    // that here and assert the retry converges to a no-op.
+    const jobEventIds = [first, second];
+    const settled = await Promise.allSettled(
+      jobEventIds.map((eventId) => processEventFanout(makeJob(eventId), owner, async () => {})),
+    );
+
+    const retryEventIds: string[] = [];
+    settled.forEach((result, i) => {
+      if (result.status === "rejected") {
+        expect((result.reason as { code?: string }).code).toBe("P2002");
+        retryEventIds.push(jobEventIds[i]!);
+      }
+    });
+
+    for (const eventId of retryEventIds) {
+      await processEventFanout(makeJob(eventId), owner, async () => {});
+    }
 
     const activeTiers = await owner.memberTier.findMany({
       where: { memberId, downgradedAt: null },
     });
     expect(activeTiers).toHaveLength(1);
     expect(activeTiers[0]!.tierId).toBe(TIER_SILVER);
-
-    // The first tier (Bronze) was downgraded when the member crossed into Silver.
-    const history = await owner.memberTier.findMany({ where: { memberId } });
-    expect(history).toHaveLength(2);
-    const bronzeRow = history.find((h) => h.tierId === TIER_BRONZE);
-    const silverRow = history.find((h) => h.tierId === TIER_SILVER);
-    expect(bronzeRow?.downgradedAt).not.toBeNull();
-    expect(silverRow?.downgradedAt).toBeNull();
   });
 
   it("(f) the sweep recovers a stale event and re-enqueues a job carrying only identifiers", async () => {

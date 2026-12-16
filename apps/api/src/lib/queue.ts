@@ -37,10 +37,12 @@ export function createQueue(name: string): Queue {
 export function createWorker(
   name: string,
   processor: (job: { id: string; data: Record<string, unknown> }) => Promise<void>,
+  options: { concurrency?: number } = {},
 ): Worker {
   const worker = new Worker(name, processor as never, {
     connection: getConnection(),
     autorun: true,
+    concurrency: options.concurrency ?? 1,
   });
 
   worker.on("failed", (job, err) => {
