@@ -88,6 +88,51 @@ There is also `tenancy:move-program <programId> <organizationId>` to move a
 program to a new or existing organization later, updating the composite-key rows
 atomically in one transaction.
 
+## Fan-out worker sizing
+
+Post-commit event fan-out (tier, badge, and notification writes) runs in a
+BullMQ worker with its own Prisma pool, separate from the API pool. Two
+variables size it:
+
+- `FANOUT_WORKER_CONCURRENCY` — how many jobs the worker processes in parallel
+  (default `10`).
+- `WORKER_DB_POOL_SIZE` — the worker's Postgres pool size. Defaults to
+  `FANOUT_WORKER_CONCURRENCY + 5` (`15`) so the pool always has headroom above
+  the in-flight fan-outs.
+
+Each fan-out job is one idempotent transaction. Measured throughput (5,000
+members, `off` mode, API pool fixed at `connection_limit=20`, 1 ms latency):
+
+| `FANOUT_WORKER_CONCURRENCY` | `WORKER_DB_POOL_SIZE` | Sustainable fan-out | Total Postgres connections (API 20 + worker) |
+| --------------------------- | --------------------- | ------------------- | -------------------------------------------- |
+| 10 (default)                | 15 (default)          | ~60 events/s        | 35                                           |
+| 20                          | 25                    | ~100 events/s       | 45                                           |
+| 30                          | 35                    | ≥120 events/s       | 55                                           |
+
+Sustainable fan-out rises ~+40 events/s per +10 concurrency; per-job CPU is
+~9–11 ms and roughly constant (the worker is CPU-bound, not I/O-bound). The
+"total connections" column uses an API pool of 20 for the benchmark; in
+production the API pool is `connection_limit` (default `num_cpus * 2 + 1`), so
+add the worker pool to your API pool.
+
+**Raising throughput.** Increase `FANOUT_WORKER_CONCURRENCY` (and
+`WORKER_DB_POOL_SIZE` if you want more headroom than `concurrency + 5`). On a
+small managed database, mind `max_connections`: every `+10` concurrency adds
+`+10` worker connections (and `+10` more if you raise the pool in step), and
+replicas multiply both pools — a small RDS/Cloud SQL instance with
+`max_connections` in the low hundreds can be exhausted by `API pool × replicas +
+worker pool × replicas`.
+
+**Scaling the worker as a separate process.** Set `START_INLINE_WORKERS=false`
+on the API and run the worker as its own deployment. The Helm chart already does
+this (`bullmqWorker.enabled`, `replicaCount`); for Docker Compose, start a second
+container of the API image with the worker entrypoint (`node
+apps/api/dist/worker.js`). BullMQ distributes jobs across every worker on the
+same `events.fanout` queue, so each replica adds `FANOUT_WORKER_CONCURRENCY`
+in-flight jobs and `WORKER_DB_POOL_SIZE` Postgres connections to the total. Size
+`max_connections` for `connection_limit × API replicas + WORKER_DB_POOL_SIZE ×
+worker replicas`.
+
 ## Upgrading from v1.9.3
 
 1. **The upgrade is automatic.** The `admin_session_user_scope` migration

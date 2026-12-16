@@ -82,11 +82,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 4. **Background workers use a separate connection pool.** The post-commit event
    fan-out (tier/badge/notification writes) and its recovery sweep now run on a
-   dedicated Prisma pool whose size is `WORKER_DB_POOL_SIZE` (conservative default
-   `5`), instead of sharing the API's pool. Total per-instance Postgres connections
-   are now `connection_limit` (API, default `num_cpus * 2 + 1`) **plus**
-   `WORKER_DB_POOL_SIZE` (worker). Size the managed database's `max_connections`
-   accordingly, or lower `WORKER_DB_POOL_SIZE` for small instances.
+   dedicated Prisma pool whose size is `WORKER_DB_POOL_SIZE`, instead of sharing
+   the API's pool. The fan-out worker is concurrent: `FANOUT_WORKER_CONCURRENCY`
+   sets how many jobs it processes in parallel (default `10`). When
+   `WORKER_DB_POOL_SIZE` is unset it defaults to `FANOUT_WORKER_CONCURRENCY + 5`
+   so the pool always has headroom above the in-flight fan-outs. Total per-instance
+   Postgres connections are now `connection_limit` (API, default
+   `num_cpus * 2 + 1`) **plus** `WORKER_DB_POOL_SIZE` (worker, default `15`). Size
+   the managed database's `max_connections` accordingly.
+
+   Measured throughput (5,000 members, `off` mode, API pool fixed at
+   `connection_limit=20`, 1 ms simulated latency):
+
+   | `FANOUT_WORKER_CONCURRENCY` | `WORKER_DB_POOL_SIZE` | Sustainable fan-out | Total Postgres connections (API 20 + worker) |
+   | --------------------------- | --------------------- | ------------------- | -------------------------------------------- |
+   | 10 (default)                | 15 (default)          | ~60 events/s        | 35                                           |
+   | 20                          | 25                    | ~100 events/s       | 45                                           |
+   | 30                          | 35                    | ≥120 events/s       | 55                                           |
+
+   Sustainable fan-out rises ~+40 events/s per +10 concurrency; per-job CPU is
+   ~9–11 ms and roughly constant, so the worker is CPU-bound, not I/O-bound. The
+   "total connections" column is the benchmark's fixed API pool of 20; in
+   production the API pool is `connection_limit` (default `num_cpus * 2 + 1`), so
+   add the worker pool to _your_ API pool. To raise throughput, raise
+   `FANOUT_WORKER_CONCURRENCY` (and `WORKER_DB_POOL_SIZE` if you want more
+   headroom than `concurrency + 5`); on a small managed database, mind
+   `max_connections` — every `+10` concurrency adds `+10` worker connections, and
+   replicas multiply both pools.
+
+5. **Scale the fan-out worker as its own process.** The fan-out worker is CPU- and
+   connection-bound, not memory-bound: its throughput is bounded by
+   `FANOUT_WORKER_CONCURRENCY` and `WORKER_DB_POOL_SIZE` on a single process. To
+   scale horizontally, run the worker as a separate deployment (set
+   `START_INLINE_WORKERS=false` on the API) and add replicas; BullMQ distributes
+   jobs across all workers on the same `events.fanout` queue, so each replica adds
+   `FANOUT_WORKER_CONCURRENCY` in-flight jobs and `WORKER_DB_POOL_SIZE` Postgres
+   connections to the total. Size `max_connections` for
+   `connection_limit × API replicas + WORKER_DB_POOL_SIZE × worker replicas`.
 
 ## [1.10.0] - 2026-12-03
 

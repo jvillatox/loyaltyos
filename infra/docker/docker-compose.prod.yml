@@ -35,7 +35,7 @@ services:
       dockerfile: apps/api/Dockerfile
     ports:
       - "${PORT_API:-3002}:3002"
-    environment:
+    environment: &api-environment
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT_API: ${PORT_API:-3002}
@@ -48,6 +48,20 @@ services:
       LOYALTYOS_APP_DB_PASSWORD: ${LOYALTYOS_APP_DB_PASSWORD:-}
       TENANCY_RLS: ${TENANCY_RLS:-off}
       REDIS_URL: redis://redis:6379
+      # Fan-out worker sizing (post-commit tier/badge/notification writes run in a
+      # BullMQ worker with its own Prisma pool, separate from the API pool).
+      # Measured (5,000 members, off mode, API pool 20, 1 ms latency):
+      #   concurrency 10 (default) -> ~60 events/s,  worker pool 15, 35 conns
+      #   concurrency 20           -> ~100 events/s, worker pool 25, 45 conns
+      #   concurrency 30           -> >=120 events/s, worker pool 35, 55 conns
+      # ~+40 events/s per +10 concurrency; per-job CPU ~9-11 ms (CPU-bound).
+      # Total conns = API pool (connection_limit, default num_cpus*2+1) + worker
+      # pool. Mind max_connections on small managed databases. To scale the
+      # worker as its own process, set START_INLINE_WORKERS=false and run the
+      # `worker` service (`docker compose --profile worker up`).
+      START_INLINE_WORKERS: ${START_INLINE_WORKERS:-true}
+      FANOUT_WORKER_CONCURRENCY: ${FANOUT_WORKER_CONCURRENCY:-10}
+      WORKER_DB_POOL_SIZE: ${WORKER_DB_POOL_SIZE:-}
       JWT_SECRET: ${JWT_SECRET}
       API_KEY_SALT: ${API_KEY_SALT}
       CORS_ORIGINS: ${CORS_ORIGINS:-}
@@ -81,6 +95,27 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    restart: unless-stopped
+
+  # ── Worker (optional: scale fan-out as a separate process) ─────────────
+  # Start with `docker compose --profile worker up` after setting
+  # START_INLINE_WORKERS=false on `api`. Runs the worker entrypoint directly
+  # (no migrations — the API runs those) and joins the same events.fanout queue,
+  # so each replica adds FANOUT_WORKER_CONCURRENCY jobs + WORKER_DB_POOL_SIZE
+  # connections. Reuses the API's environment.
+  worker:
+    build:
+      context: ../..
+      dockerfile: apps/api/Dockerfile
+    entrypoint: ["node", "apps/api/dist/worker.js"]
+    environment: *api-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    profiles:
+      - worker
     restart: unless-stopped
 
   admin:
