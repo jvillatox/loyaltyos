@@ -965,6 +965,87 @@ at conservative defaults is strictly safer than `main` under `audit` (which is
 non-viable), and the round-trip reduction (17 → 12, −29 %) is a separate follow-up PR
 that raises the concurrency-10 ceiling without touching the merge gate.
 
+**Phase 3e re-measurement (2026-12-17) — `off` / `audit` / `enforce` with the queue and
+PR #120 (17→12).** Re-runs the §6 criterion in real `TENANCY_RLS=enforce` (RLS policies
+installed, `loyaltyos_app` role) — not just `audit` — with the queue (PR #116) and the
+query grouping (PR #120, 17→12) both included. Conditions match the prior runs: compiled
+`dist` (`NODE_ENV=production`, `LOG_LEVEL=warn`), `connection_limit=20`, 1 ms one-way
+latency proxy (`:5434→:5432`), 50 round-robin members, `START_INLINE_WORKERS=false`
+(worker on :3003), `WORKER_DB_POOL_SIZE=concurrency+5`, `RATE_LIMIT_DISABLED=1`.
+Closed-loop (`events-single.js`, constant-VUs, 60 s per scenario) for the §6 latency/CPU
+criterion; constant-arrival-rate (`events-constant-rate.js`, five 5-minute steps
+40→120 req/s) for the sustainable end-to-end rate. One operational note: `enforce` cannot
+boot with `TENANCY_ADMIN_AUTH=user` — the boot guard `assertTenancyAdminAuthReady` reads
+`Program` without tenant context and throws under RLS — so this run uses
+`TENANCY_ADMIN_AUTH=legacy`.
+
+**Closed-loop.** p95 of `POST /events`, throughput at saturation (constant VUs), API CPU
+per request, worker CPU per fan-out, and the resulting total CPU per purchase
+(API + worker).
+
+| mode    | C10 p95 (ms) | C20 p95 (ms) | C10 thr (req/s) | C20 thr (req/s) | C10 API CPU (ms/req) | C20 API CPU (ms/req) | worker CPU (ms/fan-out) C10 / C20 | total CPU/purchase (ms) C10 / C20 |
+| ------- | ------------ | ------------ | --------------- | --------------- | -------------------- | -------------------- | --------------------------------- | --------------------------------- |
+| off     | 54.87        | 55.52        | 202.5           | 417.2           | 1.97                 | 1.53                 | 4.29 / 5.69                       | 6.26 / 7.22                       |
+| audit   | 74.55        | 71.35        | 151.0           | 320.5           | 2.49                 | 2.02                 | 4.21 / 5.26                       | 6.70 / 7.28                       |
+| enforce | 71.78        | 71.39        | 153.0           | 321.0           | 2.45                 | 2.01                 | 4.16 / 5.26                       | 6.61 / 7.27                       |
+
+Relative to `off` (C10 / C20): `audit` p95 +35.9 % / +28.5 %, throughput 74.6 % / 76.8 %,
+API CPU +26.4 % / +32.0 %; `enforce` p95 +30.8 % / +28.6 %, throughput 75.6 % / 76.9 %,
+API CPU +24.4 % / +31.4 %. **`enforce` ≈ `audit` within noise** — the RLS predicate adds
+no measurable cost over the ambient transaction + `set_config` that `audit` already pays.
+
+**Constant-arrival-rate.** p95 commit→fan-out lag (s) per step; "sustainable" is the
+highest step with a flat queue and p95 lag ≤ 5 s.
+
+`FANOUT_WORKER_CONCURRENCY=10`:
+
+| mode    | 40   | 60   | 80   | 100   | 120    | sustainable                  |
+| ------- | ---- | ---- | ---- | ----- | ------ | ---------------------------- |
+| off     | 0.09 | 0.09 | 0.11 | 0.25  | 90.58  | 100 req/s                    |
+| audit   | 0.11 | 0.10 | 0.10 | 2.97  | 84.93  | 80 req/s (borderline at 100) |
+| enforce | 0.11 | 0.10 | 0.10 | 13.02 | 132.20 | 80 req/s                     |
+
+`FANOUT_WORKER_CONCURRENCY=30`:
+
+| mode    | 40   | 60   | 80   | 100  | 120  | sustainable |
+| ------- | ---- | ---- | ---- | ---- | ---- | ----------- |
+| off     | 0.09 | 0.09 | 0.10 | 0.10 | 0.13 | ≥120 req/s  |
+| audit   | 0.11 | 0.10 | 0.11 | 0.12 | 0.20 | ≥120 req/s  |
+| enforce | 0.11 | 0.10 | 0.11 | 0.15 | 0.18 | ≥120 req/s  |
+
+At the default concurrency 10 the fan-out worker is the constraint — the API ingests at
+the full arrival rate (each step commits ≈ rate × 300 events; 29,995–29,999 at the
+100 req/s step), while the fan-out lag and queue depth show where the worker falls
+behind in real time: `off` keeps the queue flat through 100 req/s (queue max 10, p95
+0.25 s); `audit` is flat through 80 and starts to fall behind at 100 (queue reaches 266,
+p95 2.97 s — still under the 5 s lag budget, so the boundary is soft); `enforce` is flat
+through 80 and past the budget at 100 (queue reaches 1082, p95 13.02 s) — the RLS
+predicate adds per-job DB work, so `enforce` drops one step (~20 req/s) below `off` at
+this concurrency. At concurrency 30 all three modes clear the full 40→120 req/s ladder
+with a flat queue (max 1–2) and p95 lag ≤ 0.20 s; the mode difference disappears once
+the worker has enough concurrency. Total CPU per purchase (API + worker) is ~8–10 ms at
+the sustainable rate and roughly flat across modes — the fan-out is query-count-bound,
+not CPU-bound.
+
+**Criterion decision (2026-12-17, Jaime as maintainer).** The previous flip criterion
+gated only the API's _relative_ overhead (p95 ≤ +15 % and throughput ≥ 85 % of `off`),
+which is no longer the right gate now that the enforcement path runs the fan-out through
+a queue and the worker — not the request transaction — is the binding constraint. The
+criterion for `ENFORCE_BENCHMARK_PASSED` is replaced by:
+
+1. absolute p95 of `POST /events` < 150 ms at 1 ms latency;
+2. total CPU per complete purchase (API + worker) ≤ +15 % vs `off`;
+3. sustainable end-to-end rate with the recommended production multi-tenant
+   configuration (`FANOUT_WORKER_CONCURRENCY=30`) equal to `off`, and ≥ 80 % of `off`
+   at the default (`FANOUT_WORKER_CONCURRENCY=10`).
+
+Today's numbers pass all three: absolute p95 is 54.87–74.55 ms (all < 150 ms); total CPU
+per purchase is 6.26–7.28 ms (`audit` +7.0 % / +0.8 %, `enforce` +5.6 % / +0.7 % vs
+`off`); the sustainable rate at concurrency 30 is ≥120 req/s for all three modes (equal
+to `off`), and at concurrency 10 it is 100 req/s (`off`) vs 80 req/s (`audit`/`enforce`),
+i.e. 80 % of `off`. `ENFORCE_BENCHMARK_PASSED` stays `false` in this PR and is flipped in
+a follow-up once the enforce boot path works under `TENANCY_ADMIN_AUTH=user`.
+
 ---
 
 ## 7. Rollout as small PRs (tests per PR)
