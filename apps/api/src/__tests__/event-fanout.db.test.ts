@@ -17,7 +17,10 @@
 //       that carries only identifiers (earn-time values are read back from the
 //       event's PointTransaction);
 //   (g) a purchase whose PointTransaction is missing skips the earn notification
-//       (no zero-valued notification is ever emitted).
+//       (no zero-valued notification is ever emitted);
+//   (h) a badge conditioned on the member's tier unlocks in the same fan-out as
+//       the tier upgrade (the shared aggregate is refreshed in memory after the
+//       tier eval — no DB re-read).
 import { execSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,6 +64,7 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
   const TIER_BRONZE = `tier_bronze_${suffix}`;
   const TIER_SILVER = `tier_silver_${suffix}`;
   const BADGE = `badge_spend_${suffix}`;
+  const BADGE_TIER = `badge_tier_${suffix}`;
   const TEMPLATE_EARNED = `tmpl_earned_${suffix}`;
 
   beforeAll(async () => {
@@ -319,7 +323,7 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
     // Both earn transactions have already advanced totalEarned to 120 before the
     // fan-out jobs are enqueued, so both jobs re-evaluate tier against the same
     // final balance. Under FANOUT_WORKER_CONCURRENCY > 1 they run in parallel and
-    // race on the check-then-act tier assignment (findCurrentTier → createMemberTier).
+    // race on the check-then-act tier assignment (current-tier read → createMemberTier).
     await owner.pointAccount.update({
       where: { memberId },
       data: { totalEarned: 120, balance: 120 },
@@ -403,5 +407,50 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
     // The fan-out still completed (tier/badge evaluation ran, completion marker set).
     const after = await owner.event.findUniqueOrThrow({ where: { id: eventId } });
     expect(after.fanoutCompletedAt).not.toBeNull();
+  });
+
+  it("(h) a badge conditioned on the tier unlocks in the same fan-out as the upgrade", async () => {
+    const memberId = `m_tierbadge_${suffix}`;
+    await createMember(memberId, 50);
+
+    // The member is already Bronze; the tier-conditioned badge unlocks when they
+    // reach Silver. This badge is created here (not in the shared seed) so the
+    // idempotency tests (c)/(d) still count exactly one unlocked badge.
+    await owner.memberTier.create({
+      data: { memberId, tierId: TIER_BRONZE, organizationId: ORG },
+    });
+    await owner.badge.create({
+      data: {
+        id: BADGE_TIER,
+        programId: PROG,
+        organizationId: ORG,
+        name: "Silver Member",
+        type: "STATUS",
+        conditions: { all: [{ field: "currentTier", eq: "Silver" }] },
+      },
+    });
+
+    // The purchase earns enough to cross the Silver threshold (100).
+    const eventId = await createEvent(memberId, "purchase", { amount: 100 }, "ik-tierbadge");
+    await createEarnTransaction(memberId, "ik-tierbadge", 100, 150);
+    await owner.pointAccount.update({
+      where: { memberId },
+      data: { totalEarned: 150, balance: 150 },
+    });
+
+    await processEventFanout(makeJob(eventId), owner, async () => {});
+
+    const activeTier = await owner.memberTier.findFirst({
+      where: { memberId, downgradedAt: null },
+    });
+    expect(activeTier?.tierId).toBe(TIER_SILVER);
+
+    // The tier-conditioned badge unlocked in the SAME fan-out, not one purchase
+    // later: without the in-memory aggregate refresh after tier eval, the badge
+    // would still see the pre-upgrade tier (Bronze) and unlock on the next purchase.
+    const tierBadge = await owner.memberBadge.findUnique({
+      where: { memberId_badgeId: { memberId, badgeId: BADGE_TIER } },
+    });
+    expect(tierBadge?.unlockedAt).not.toBeNull();
   });
 });

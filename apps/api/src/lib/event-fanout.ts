@@ -165,6 +165,15 @@ async function runFanoutWrites(data: EventFanoutJob, db: PrismaClient): Promise<
       : [];
 
     const tierResult = await tiers.evaluateMember(memberId, data.programId, member);
+    // The aggregate was fetched before the tier eval; if the tier changed, reflect
+    // the new tier in memory so a badge condition on `currentTier` (or a
+    // notification) sees the post-upgrade tier — no DB re-read (docs/design/tenancy.md §6).
+    if (member && tierResult.changed) {
+      member.currentTier = tierResult.currentTier?.name ?? null;
+      member.currentTierId = tierResult.currentTier?.id ?? null;
+      member.currentTierRank = tierResult.currentTier?.rank ?? null;
+      member.currentTierRow = tierResult.currentTier ?? null;
+    }
     if (tierResult.changed && tierResult.direction === "upgrade") {
       triggers.push({
         triggerEvent: "tier.changed",

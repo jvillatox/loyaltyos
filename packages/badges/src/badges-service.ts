@@ -195,7 +195,8 @@ export class BadgesService {
         conditionsStr.includes(event.type) ||
         conditionsStr.includes("totalSpent") ||
         conditionsStr.includes("totalEarned") ||
-        conditionsStr.includes("eventCounts");
+        conditionsStr.includes("eventCounts") ||
+        conditionsStr.includes("currentTier");
 
       if (!relevant) continue;
 
