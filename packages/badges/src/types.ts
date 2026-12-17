@@ -86,6 +86,12 @@ export interface TierEvaluationResult {
 
 // ── Member aggregate for evaluation ─────────────────────────────────────
 
+export interface MemberEvent {
+  type: string;
+  createdAt: Date;
+  payload: unknown;
+}
+
 export interface MemberAggregate {
   id: string;
   programId: string;
@@ -102,9 +108,13 @@ export interface MemberAggregate {
   currentTier: string | null;
   currentTierId: string | null;
   currentTierRank: number | null;
+  currentTierRow: TierRow | null;
+  locale: string | null;
+  programDefaultLocale: string | null;
   eventCounts: Record<string, number>; // eventType -> count
   totalSpent: number;
   lastEventAt: Date | null;
+  events: MemberEvent[];
 }
 
 // ── Tier member count for stats ──────────────────────────────────────────

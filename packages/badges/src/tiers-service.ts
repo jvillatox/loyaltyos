@@ -3,6 +3,7 @@ import type { PrismaClient } from "@loyaltyos/db";
 import type { Repository } from "./repository.js";
 import { createRepository } from "./repository.js";
 import type {
+  MemberAggregate,
   TierCreateInput,
   TierEvaluationResult,
   TierMemberCount,
@@ -80,8 +81,17 @@ export class TiersService {
    * Triggered after points earn events.
    * Returns the evaluation result with upgrade/downgrade info.
    */
-  async evaluateMember(memberId: string, programId: string): Promise<TierEvaluationResult> {
-    const aggregate = await this.repo.findMemberAggregate(memberId);
+  async evaluateMember(
+    memberId: string,
+    programId: string,
+    preloadedAggregate?: MemberAggregate | null,
+  ): Promise<TierEvaluationResult> {
+    // `preloadedAggregate` is set on the fan-out path, which shares one aggregate
+    // between the tier and badge evaluations (docs/design/tenancy.md §6).
+    const aggregate =
+      preloadedAggregate === undefined
+        ? await this.repo.findMemberAggregate(memberId)
+        : preloadedAggregate;
     if (!aggregate) {
       throw new Error(`Member not found: ${memberId}`);
     }
@@ -112,11 +122,10 @@ export class TiersService {
       }
     }
 
-    // Current tier from DB
-    const currentMemberTier = await this.repo.findCurrentTier(memberId);
-
-    const previousTier = currentMemberTier?.tier ?? null;
-    const previousTierId = currentMemberTier?.tierId ?? null;
+    // Current tier from the aggregate (already loaded by findMemberAggregate) —
+    // no redundant findCurrentTier re-read.
+    const previousTier = aggregate.currentTierRow;
+    const previousTierId = aggregate.currentTierId;
 
     // No change
     if (correctTier && previousTierId === correctTier.id) {

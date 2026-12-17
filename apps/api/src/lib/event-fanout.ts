@@ -1,4 +1,5 @@
-import { BadgesService, TiersService } from "@loyaltyos/badges";
+import type { MemberAggregate } from "@loyaltyos/badges";
+import { BadgesService, createRepository, TiersService } from "@loyaltyos/badges";
 import { deriveOrganizationId } from "@loyaltyos/core";
 import type { NotificationChannel, Prisma, PrismaClient } from "@loyaltyos/db";
 import { render } from "@loyaltyos/notifications";
@@ -50,6 +51,20 @@ interface Delivery {
   organizationId: string | null;
 }
 
+// Member fields `createFanoutNotifications` needs for locale resolution and
+// template rendering. Both a pre-fetched `MemberAggregate` (fan-out path) and a
+// freshly read member row are normalized into this shape.
+interface FanoutMember {
+  id: string;
+  email: string | null;
+  phone: string | null;
+  firstName: string | null;
+  lastName: string | null;
+  locale: string | null;
+  programDefaultLocale: string | null;
+  currentTier: string | null;
+}
+
 /** Enqueue the fan-out job for a committed event. `jobId` is deterministic so a
  * re-enqueue (e.g. by the sweep) dedupes against an in-flight job. Uses `.` as the
  * separator — BullMQ rejects `:` in a custom jobId unless it is the legacy 3-part
@@ -90,6 +105,7 @@ export async function processEventFanout(
 async function runFanoutWrites(data: EventFanoutJob, db: PrismaClient): Promise<Delivery[]> {
   const tiers = new TiersService(db);
   const badges = new BadgesService(db);
+  const repo = createRepository(db);
 
   // The worker re-reads the Event (type, payload, member) from the database so the
   // fan-out uses the persisted payload — not a copy carried in the job — and a
@@ -115,6 +131,10 @@ async function runFanoutWrites(data: EventFanoutJob, db: PrismaClient): Promise<
   }
 
   const triggers: FanoutTrigger[] = [];
+  // The member aggregate is fetched once per purchase fan-out and shared by the
+  // tier eval, badge eval, and notification locale resolution (docs/design/tenancy.md
+  // §6 — the four member/event reads collapse to one).
+  let member: MemberAggregate | null = null;
 
   if (eventType === "purchase" && amount > 0) {
     const earn = await resolveEarnTransaction(db, data.programId, eventType, idempotencyKey);
@@ -139,7 +159,21 @@ async function runFanoutWrites(data: EventFanoutJob, db: PrismaClient): Promise<
       );
     }
 
-    const tierResult = await tiers.evaluateMember(memberId, data.programId);
+    member = await repo.findMemberAggregate(memberId);
+    const recentEvents = member
+      ? member.events.filter((e) => e.createdAt >= new Date(Date.now() - 365 * 24 * 60 * 60 * 1000))
+      : [];
+
+    const tierResult = await tiers.evaluateMember(memberId, data.programId, member);
+    // The aggregate was fetched before the tier eval; if the tier changed, reflect
+    // the new tier in memory so a badge condition on `currentTier` (or a
+    // notification) sees the post-upgrade tier — no DB re-read (docs/design/tenancy.md §6).
+    if (member && tierResult.changed) {
+      member.currentTier = tierResult.currentTier?.name ?? null;
+      member.currentTierId = tierResult.currentTier?.id ?? null;
+      member.currentTierRank = tierResult.currentTier?.rank ?? null;
+      member.currentTierRow = tierResult.currentTier ?? null;
+    }
     if (tierResult.changed && tierResult.direction === "upgrade") {
       triggers.push({
         triggerEvent: "tier.changed",
@@ -151,13 +185,17 @@ async function runFanoutWrites(data: EventFanoutJob, db: PrismaClient): Promise<
       });
     }
 
-    const badgeResult = await badges.evaluateOnEvent({
-      type: eventType,
-      memberId,
-      programId: data.programId,
-      amount,
-      payload,
-    });
+    const badgeResult = await badges.evaluateOnEvent(
+      {
+        type: eventType,
+        memberId,
+        programId: data.programId,
+        amount,
+        payload,
+        organizationId: data.organizationId,
+      },
+      { aggregate: member, recentEvents },
+    );
     for (const unlocked of badgeResult.unlocked) {
       triggers.push({
         triggerEvent: "badge.unlocked",
@@ -194,6 +232,7 @@ async function runFanoutWrites(data: EventFanoutJob, db: PrismaClient): Promise<
       programId: data.programId,
       organizationId: data.organizationId,
       triggers,
+      member,
     },
     db,
   );
@@ -248,20 +287,38 @@ async function createFanoutNotifications(
     programId: string;
     organizationId: string | null;
     triggers: FanoutTrigger[];
+    member?: MemberAggregate | null;
   },
   db: PrismaClient,
 ): Promise<Delivery[]> {
   const { eventId, memberId, programId, organizationId, triggers } = opts;
   if (triggers.length === 0) return [];
 
-  const member = await db.member.findUnique({
-    where: { id: memberId },
-    include: {
-      program: { select: { defaultLocale: true } },
-      memberTiers: { where: { downgradedAt: null }, include: { tier: true } },
-    },
-  });
-  if (!member) return [];
+  // Reuse the pre-fetched aggregate on the fan-out path; other callers fall back
+  // to a member read (docs/design/tenancy.md §6).
+  let member: FanoutMember;
+  if (opts.member) {
+    member = opts.member;
+  } else {
+    const dbMember = await db.member.findUnique({
+      where: { id: memberId },
+      include: {
+        program: { select: { defaultLocale: true } },
+        memberTiers: { where: { downgradedAt: null }, include: { tier: true } },
+      },
+    });
+    if (!dbMember) return [];
+    member = {
+      id: dbMember.id,
+      email: dbMember.email,
+      phone: dbMember.phone,
+      firstName: dbMember.firstName,
+      lastName: dbMember.lastName,
+      locale: dbMember.locale,
+      programDefaultLocale: dbMember.program?.defaultLocale ?? null,
+      currentTier: dbMember.memberTiers.find((mt) => !mt.downgradedAt)?.tier?.name ?? null,
+    };
+  }
 
   const templates = await db.notificationTemplate.findMany({ where: { programId } });
   const prefs = await db.memberNotificationPreferences.findMany({
@@ -269,8 +326,8 @@ async function createFanoutNotifications(
   });
   const prefsByChannel = new Map(prefs.map((p) => [p.channel, p.optedIn]));
 
-  const resolvedLocale = member.locale ?? member.program?.defaultLocale ?? "es-MX";
-  const programDefaultLocale = member.program?.defaultLocale ?? null;
+  const resolvedLocale = member.locale ?? member.programDefaultLocale ?? "es-MX";
+  const programDefaultLocale = member.programDefaultLocale;
 
   const memberContext: Record<string, unknown> = {
     id: member.id,
@@ -278,7 +335,7 @@ async function createFanoutNotifications(
     phone: member.phone,
     firstName: member.firstName,
     lastName: member.lastName,
-    currentTier: member.memberTiers.find((mt) => !mt.downgradedAt)?.tier?.name,
+    currentTier: member.currentTier,
   };
 
   const metadata: Record<string, unknown> = {};

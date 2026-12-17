@@ -146,7 +146,12 @@ describe("TiersService.evaluateMember", () => {
       joinedAt: new Date(),
       deletedAt: null,
       pointAccount: { totalEarned: 3000, totalRedeemed: 0, balance: 3000, pendingBalance: 0 },
-      memberTiers: [],
+      memberTiers: [
+        {
+          tier: tierRow({ id: "tier-1", name: "Silver", rank: 1, minPoints: 0 }),
+          tierId: "tier-1",
+        },
+      ],
     });
     mockPrisma.event.findMany.mockResolvedValue([]);
     mockPrisma.memberTier.findMany.mockResolvedValue([]);
@@ -181,7 +186,12 @@ describe("TiersService.evaluateMember", () => {
       joinedAt: new Date(),
       deletedAt: null,
       pointAccount: { totalEarned: 12000, totalRedeemed: 0, balance: 12000, pendingBalance: 0 },
-      memberTiers: [],
+      memberTiers: [
+        {
+          tier: tierRow({ id: "tier-1", name: "Silver", rank: 1, minPoints: 0 }),
+          tierId: "tier-1",
+        },
+      ],
     });
     mockPrisma.event.findMany.mockResolvedValue([]);
     mockPrisma.memberTier.findMany.mockResolvedValue([]);
@@ -225,7 +235,12 @@ describe("TiersService.evaluateMember", () => {
       joinedAt: new Date(),
       deletedAt: null,
       pointAccount: { totalEarned: 2500, totalRedeemed: 0, balance: 2500, pendingBalance: 0 },
-      memberTiers: [],
+      memberTiers: [
+        {
+          tier: tierRow({ id: "tier-1", name: "Silver", rank: 1, minPoints: 0 }),
+          tierId: "tier-1",
+        },
+      ],
     });
     mockPrisma.event.findMany.mockResolvedValue([]);
     mockPrisma.memberTier.findMany.mockResolvedValue([]);
