@@ -910,8 +910,10 @@ Groupings: drop `findCurrentTier` (−1); share one member aggregate between tie
 badges (−2); filter recent events from the aggregate's event scan in memory (−1); reuse
 the aggregate's member for notification locale (−1); upsert badges with the job's
 already-known `organizationId`, dropping the per-badge org lookup (−2 on unlock).
-**Steady state 17 → 12 (−29 %); worst case 25 → 18 (−28 %).** The four member/event
-reads collapse to one aggregate, which is the bulk of the saving.
+**Measured (this PR): steady state 17 → 12 (−29 %); first purchase 23 → 16 (−30 %).**
+The four member/event reads collapse to one aggregate, which is the bulk of the saving.
+The theoretical worst (a tier downgrade + re-create plus two badge unlocks) is
+25 → 18; the benchmark's first-purchase seed unlocks fewer badges, landing at 16.
 
 **Comparative table (main in-process vs queue, 50 and 5,000 members).**
 

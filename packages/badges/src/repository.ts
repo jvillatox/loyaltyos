@@ -158,6 +158,7 @@ export function createRepository(prisma: PrismaClient) {
       const member = await prisma.member.findFirst({
         where: { id: memberId, deletedAt: null },
         include: {
+          program: { select: { defaultLocale: true } },
           pointAccount: true,
           memberTiers: {
             where: { downgradedAt: null },
@@ -168,10 +169,12 @@ export function createRepository(prisma: PrismaClient) {
 
       if (!member) return null;
 
-      // Count events by type for badge evaluation
+      // Count events by type for badge evaluation. `payload` is read here so the
+      // fan-out can derive recent events from this single scan instead of issuing a
+      // second `findRecentEvents` query (docs/design/tenancy.md §6).
       const events = await prisma.event.findMany({
         where: { memberId, processed: true },
-        select: { type: true, createdAt: true },
+        select: { type: true, createdAt: true, payload: true },
         orderBy: { createdAt: "desc" },
       });
 
@@ -204,9 +207,13 @@ export function createRepository(prisma: PrismaClient) {
         currentTier: currentTier?.tier?.name ?? null,
         currentTierId: currentTier?.tierId ?? null,
         currentTierRank: currentTier?.tier?.rank ?? null,
+        currentTierRow: currentTier?.tier ?? null,
+        locale: member.locale,
+        programDefaultLocale: member.program?.defaultLocale ?? null,
         eventCounts,
         totalSpent: totalEarned, // totalSpent = totalEarned for tier qualification
         lastEventAt,
+        events,
       };
     },
 
@@ -225,18 +232,25 @@ export function createRepository(prisma: PrismaClient) {
       memberId: string,
       badgeId: string,
       data: { progress?: number; unlockedAt?: Date | null; notifiedAt?: Date | null },
+      organizationId?: string | null,
     ) {
-      const badge = await prisma.badge.findUnique({
-        where: { id: badgeId },
-        select: { organizationId: true },
-      });
-      const organizationId = requireOrganizationId(badge, `Badge "${badgeId}"`);
+      // `organizationId` is pre-known on the fan-out path (the job carries it), so
+      // the per-badge org lookup is skipped there (docs/design/tenancy.md §6).
+      const resolvedOrganizationId =
+        organizationId ??
+        requireOrganizationId(
+          await prisma.badge.findUnique({
+            where: { id: badgeId },
+            select: { organizationId: true },
+          }),
+          `Badge "${badgeId}"`,
+        );
       return prisma.memberBadge.upsert({
         where: { memberId_badgeId: { memberId, badgeId } },
         create: {
           memberId,
           badgeId,
-          organizationId,
+          organizationId: resolvedOrganizationId,
           progress: data.progress ?? 0,
           unlockedAt: data.unlockedAt,
           notifiedAt: data.notifiedAt,

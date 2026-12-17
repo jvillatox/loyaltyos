@@ -10,6 +10,8 @@ import type {
   BadgeProgress,
   BadgeRow,
   BadgeUpdateInput,
+  MemberAggregate,
+  MemberEvent,
 } from "./types.js";
 import { BadgeAlreadyAwardedError, BadgeNotFoundError } from "./types.js";
 
@@ -19,6 +21,7 @@ export interface BadgeEvent {
   programId: string;
   amount?: number;
   payload?: unknown;
+  organizationId?: string | null;
 }
 
 export class BadgesService {
@@ -135,18 +138,27 @@ export class BadgesService {
    * Efficiently evaluate badges relevant to a specific event type.
    * Called from the events pipeline.
    */
-  async evaluateOnEvent(event: BadgeEvent): Promise<BadgeEvaluation> {
-    const aggregate = await this.repo.findMemberAggregate(event.memberId);
+  async evaluateOnEvent(
+    event: BadgeEvent,
+    preloaded?: { aggregate: MemberAggregate | null; recentEvents: MemberEvent[] },
+  ): Promise<BadgeEvaluation> {
+    // `preloaded` is set on the fan-out path, which shares one aggregate + one
+    // event scan between the tier and badge evaluations (docs/design/tenancy.md §6).
+    const aggregate = preloaded
+      ? preloaded.aggregate
+      : await this.repo.findMemberAggregate(event.memberId);
     if (!aggregate) {
       return { unlocked: [], progress: [] };
     }
 
     const badges = await this.repo.findAllActiveBadges(event.programId);
     const unlockedIds = await this.repo.findUnlockedBadgeIds(event.memberId);
-    const recentEvents = await this.repo.findRecentEvents(
-      event.memberId,
-      new Date(Date.now() - 365 * 24 * 60 * 60 * 1000),
-    );
+    const recentEvents =
+      preloaded?.recentEvents ??
+      (await this.repo.findRecentEvents(
+        event.memberId,
+        new Date(Date.now() - 365 * 24 * 60 * 60 * 1000),
+      ));
 
     // Add the current event to the recent events list for evaluation
     const allEvents = [
@@ -203,18 +215,28 @@ export class BadgesService {
       progress.push(bp);
 
       if (prog.met) {
-        const mb = await this.repo.upsertMemberBadge(event.memberId, badge.id, {
-          progress: 100,
-          unlockedAt: new Date(),
-        });
+        const mb = await this.repo.upsertMemberBadge(
+          event.memberId,
+          badge.id,
+          {
+            progress: 100,
+            unlockedAt: new Date(),
+          },
+          event.organizationId,
+        );
         bp.unlocked = true;
         bp.unlockedAt = mb.unlockedAt;
         bp.progress = 100;
         unlocked.push(badge);
       } else {
-        await this.repo.upsertMemberBadge(event.memberId, badge.id, {
-          progress: prog.progress,
-        });
+        await this.repo.upsertMemberBadge(
+          event.memberId,
+          badge.id,
+          {
+            progress: prog.progress,
+          },
+          event.organizationId,
+        );
       }
     }
 

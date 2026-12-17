@@ -14,6 +14,7 @@ export type {
   BadgeRow,
   BadgeUpdateInput,
   MemberAggregate,
+  MemberEvent,
   TierCreateInput,
   TierEvaluationResult,
   TierMemberCount,
