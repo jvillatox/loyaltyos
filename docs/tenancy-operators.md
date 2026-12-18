@@ -26,23 +26,71 @@ full design lives in `docs/design/tenancy.md`.
 | `audit`   | Observes: logs and counts every tenant-scoped query that runs without context, but installs **no** policies. |
 | `enforce` | Blocks: installs `ENABLE`/`FORCE ROW LEVEL SECURITY` plus the org-isolation policy on every tenant table.    |
 
-The intended rollout is `off` → `audit` (observe) → `enforce` (block). New
-installs start at `enforce`; upgrades start at `off`.
+The intended rollout is `off` → `audit` (observe) → `enforce` (block).
+`TENANCY_RLS` defaults to `off`; an operator enables `enforce` deliberately after
+the backfill is complete and `audit` has been reviewed.
 
-**What is still missing before `enforce` is safe in production.** Enabling
-`enforce` is gated on two conditions, both reflected in the boot error that names
-exactly which one is missing:
+**Enabling `enforce` in production.** `enforce` is now production-approved: the §6
+criterion was re-measured (2026-12-17) with the fan-out queue and the query
+grouping (17→12) in place, and all three conditions pass — absolute p95 of
+`POST /events` stays under 150 ms at 1 ms latency, total CPU per purchase is
+within +15 % of `off`, and `enforce` ≈ `audit` (the RLS predicate adds no
+measurable cost over the ambient transaction). Activation has four prerequisites,
+each reflected in the boot or provision error that names what is missing:
 
-1. **`WORKER_SWEEPS_ORG_SCOPED`** — the background sweeps (expiry, settlement,
-   reminders, reconciliation) must enumerate organizations and process each inside
-   its own tenant context. This landed in PR 11.
-2. **`ENFORCE_BENCHMARK_PASSED`** — the RLS benchmark (PR 14) must confirm the
-   per-query `set_config` overhead is acceptable (+15 % p95 AND absolute p95 <
-   150 ms at 1 ms latency). Until then, `enforce` is not approved for production.
+1. **Provision the least-privileged role.** Run `tenancy:provision` with
+   `LOYALTYOS_APP_DB_PASSWORD` set. It creates the `loyaltyos_app` role, the
+   `app_*` SECURITY DEFINER resolvers, and installs the RLS policies under
+   `enforce` (see `docs/design/tenancy.md` §2.3 for the manual DBA SQL on managed
+   Postgres).
+2. **Use two connection URLs.** Run the API as `loyaltyos_app` (`DATABASE_URL`,
+   NOSUPERUSER NOBYPASSRLS) and run migrations/backfill/provision as the owner
+   (`MIGRATION_DATABASE_URL`). The boot guard refuses to start under `audit` or
+   `enforce` when `DATABASE_URL` connects as a superuser or `BYPASSRLS` role.
+3. **Complete the backfill.** Run `tenancy:backfill` (fills `organizationId` on
+   every business table) and `tenancy:backfill-users` (mirrors each `AdminUser`
+   into `User` + membership) to completion. Rows with a NULL `organizationId` are
+   invisible to RLS and would be silently dropped under `enforce`.
+4. **Pass through `audit` first.** Set `TENANCY_RLS=audit` and review its
+   missing-context logs/metrics until every tenant-scoped query is scoped. `audit`
+   installs no policies, so it is safe against live data while hotspots are fixed.
 
-`audit` is the safe pre-`enforce` mode because it installs no database policies —
-those same queries still return data while the missing-context hotspots are
-measured.
+**Activation steps.** Once the prerequisites hold:
+
+1. Set `TENANCY_RLS=enforce` (and `TENANCY_ADMIN_AUTH=user`), keeping the two
+   connection URLs.
+2. Re-run `pnpm --filter @loyaltyos/api tenancy:provision` (idempotent) to install
+   the RLS policies.
+3. Restart the API and verify boot, admin login, and an event fan-out.
+
+**Rolling back.** Set `TENANCY_RLS=off` (or back to `audit`) and re-run
+`tenancy:provision` to drop the RLS policies; the app role and the backfilled
+`organizationId` columns are inert under `off`. No data migration is needed in
+either direction.
+
+**Fan-out sizing under `enforce`.** The RLS predicate adds per-job work to the
+fan-out worker, so at the default `FANOUT_WORKER_CONCURRENCY=10` the sustainable
+end-to-end rate drops one step (~20 req/s) below `off` (80 vs 100 req/s). Use
+`FANOUT_WORKER_CONCURRENCY=30` — or scale the worker out with replicas — to match
+`off` throughput; at concurrency 30 all three modes clear the full 40→120 req/s
+ladder. Measured commit→fan-out lag (p95, seconds) per arrival rate, from the §6
+"Phase 3e re-measurement":
+
+`FANOUT_WORKER_CONCURRENCY=10`:
+
+| mode    | 40   | 60   | 80   | 100   | 120    | sustainable            |
+| ------- | ---- | ---- | ---- | ----- | ------ | ---------------------- |
+| off     | 0.09 | 0.09 | 0.11 | 0.25  | 90.58  | 100 req/s              |
+| audit   | 0.11 | 0.10 | 0.10 | 2.97  | 84.93  | 80 req/s (soft at 100) |
+| enforce | 0.11 | 0.10 | 0.10 | 13.02 | 132.20 | 80 req/s               |
+
+`FANOUT_WORKER_CONCURRENCY=30`:
+
+| mode    | 40   | 60   | 80   | 100  | 120  | sustainable |
+| ------- | ---- | ---- | ---- | ---- | ---- | ----------- |
+| off     | 0.09 | 0.09 | 0.10 | 0.10 | 0.13 | ≥120 req/s  |
+| audit   | 0.11 | 0.10 | 0.11 | 0.12 | 0.20 | ≥120 req/s  |
+| enforce | 0.11 | 0.10 | 0.11 | 0.15 | 0.18 | ≥120 req/s  |
 
 **Boot guard.** With `audit`/`enforce`, the API refuses to start if `DATABASE_URL`
 connects as a superuser or `BYPASSRLS` role; with `off` it only logs a warning.

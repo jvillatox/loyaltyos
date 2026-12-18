@@ -56,6 +56,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backstops and the route set is pinned by a contract test. `ENFORCE_BENCHMARK_PASSED`
   flips only once the PR 14 benchmark meets its targets. No user-facing change.
 
+- **`TENANCY_RLS=enforce` is now production-approved.** The §6 criterion was
+  re-measured with the fan-out queue and query grouping (17→12) in place, and all
+  three conditions pass: absolute p95 of `POST /events` < 150 ms at 1 ms latency,
+  total CPU per purchase ≤ +15 % vs `off`, and a sustainable end-to-end rate equal
+  to `off` at `FANOUT_WORKER_CONCURRENCY=30`. `ENFORCE_BENCHMARK_PASSED` is flipped
+  to `true`, the `TENANCY_ENFORCE_ALLOW_UNBENCHMARKED` escape hatch is removed, and
+  the enforce boot path now works under `TENANCY_ADMIN_AUTH=user`. `TENANCY_RLS`
+  still defaults to `off`; see `docs/tenancy-operators.md` for the activation and
+  rollback steps.
+
 ### Upgrade notes
 
 1. **Operators must rebuild the image.** The generated client is no longer
