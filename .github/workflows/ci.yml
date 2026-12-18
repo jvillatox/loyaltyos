@@ -144,3 +144,128 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           directory: .
           fail_ci_if_error: false
+
+  enforce-boot:
+    name: Enforce boot + full flow (TENANCY_RLS=enforce)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: loyaltyos
+          POSTGRES_PASSWORD: loyaltyos
+          POSTGRES_DB: loyaltyos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      # The API connects as the least-privileged `loyaltyos_app` role under RLS
+      # enforce; migrations, provisioning and seeding run as the owner.
+      DATABASE_URL: postgresql://loyaltyos_app:loyaltyos_app@localhost:5432/loyaltyos_test
+      MIGRATION_DATABASE_URL: postgresql://loyaltyos:loyaltyos@localhost:5432/loyaltyos_test
+      LOYALTYOS_APP_DB_PASSWORD: loyaltyos_app
+      TENANCY_RLS: enforce
+      TENANCY_ADMIN_AUTH: user
+      # Escape hatch: allow provisioning RLS policies before ENFORCE_BENCHMARK_PASSED
+      # is flipped (step 3 of the tenancy plan). The production gate stays intact.
+      TENANCY_ENFORCE_ALLOW_UNBENCHMARKED: "true"
+      REDIS_URL: redis://localhost:6379
+      JWT_SECRET: test-jwt-secret-for-ci-at-least-32-chars
+      API_KEY_SALT: test-salt-for-ci
+      KMS_MASTER_KEY: 0000000000000000000000000000000000000000000000000000000000000001
+      GIFTCARD_HMAC_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      PORT_API: 3002
+      LOG_LEVEL: warn
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm --filter @loyaltyos/api exec prisma generate
+
+      - name: Run migrations (owner)
+        run: pnpm --filter @loyaltyos/api exec prisma migrate deploy
+        env:
+          DATABASE_URL: postgresql://loyaltyos:loyaltyos@localhost:5432/loyaltyos_test
+
+      - name: Provision tenancy roles + RLS policies (enforce)
+        run: pnpm --filter @loyaltyos/api exec tsx src/tenancy-provision.ts
+
+      - name: Seed (owner)
+        run: pnpm --filter @loyaltyos/api exec tsx prisma/seed.ts
+        env:
+          DATABASE_URL: postgresql://loyaltyos:loyaltyos@localhost:5432/loyaltyos_test
+
+      - name: Boot the API (enforce + user auth)
+        run: |
+          nohup pnpm --filter @loyaltyos/api exec tsx src/index.ts > /tmp/api.log 2>&1 &
+          echo $! > /tmp/api.pid
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:3002/healthz >/dev/null 2>&1; then
+              echo "API ready after ~$((i * 2))s"
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS http://localhost:3002/healthz
+
+      - name: Admin login (TENANCY_ADMIN_AUTH=user under enforce)
+        run: |
+          resp=$(curl -fsS -X POST http://localhost:3002/api/v1/admin/login \
+            -H 'Content-Type: application/json' \
+            -d '{"email":"admin@loyaltyos.dev","password":"admin123"}')
+          echo "$resp" | grep -q '"organizationId":"org_default"'
+          echo "$resp" | grep -q '"programId":"prog_dev"'
+
+      - name: POST /events and wait for fan-out
+        run: |
+          MEMBER_ID=$(PGPASSWORD=loyaltyos psql -h localhost -U loyaltyos -d loyaltyos_test -Atc "SELECT id FROM \"Member\" WHERE email = 'carlos@example.com' LIMIT 1")
+          test -n "$MEMBER_ID"
+          curl -fsS -X POST http://localhost:3002/api/v1/events \
+            -H 'Content-Type: application/json' \
+            -H 'X-API-Key: dev-key' \
+            -H 'X-Program-Id: prog_dev' \
+            -H 'Idempotency-Key: enforce-boot-ci' \
+            -d "{\"type\":\"purchase\",\"memberId\":\"$MEMBER_ID\",\"payload\":{\"amount\":50}}" > /tmp/event.json
+          grep -q '"amount"' /tmp/event.json
+          # Fan-out runs inline in the API process; poll the Event row until it is fanned.
+          for i in $(seq 1 30); do
+            DONE=$(PGPASSWORD=loyaltyos psql -h localhost -U loyaltyos -d loyaltyos_test -Atc "SELECT \"fanoutCompletedAt\" IS NOT NULL FROM \"Event\" WHERE \"idempotencyKey\" = 'enforce-boot-ci'")
+            if [ "$DONE" = "t" ]; then echo "fan-out completed"; break; fi
+            sleep 2
+          done
+          test "$DONE" = "t"
+
+      - name: Sweep org enumeration works under enforce (SECURITY DEFINER)
+        run: |
+          ORGS=$(PGPASSWORD=loyaltyos_app psql -h localhost -U loyaltyos_app -d loyaltyos_test -Atc "SELECT public.app_list_organization_ids()")
+          echo "$ORGS" | grep -q "org_default"
+
+      - name: Show API log on failure
+        if: failure()
+        run: tail -200 /tmp/api.log
