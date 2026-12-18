@@ -50,10 +50,29 @@ each reflected in the boot or provision error that names what is missing:
 3. **Complete the backfill.** Run `tenancy:backfill` (fills `organizationId` on
    every business table) and `tenancy:backfill-users` (mirrors each `AdminUser`
    into `User` + membership) to completion. Rows with a NULL `organizationId` are
-   invisible to RLS and would be silently dropped under `enforce`.
+   invisible to RLS and would be silently dropped under `enforce`. This
+   prerequisite is enforced automatically, not just documented — see
+   "Backfill completeness is enforced" below.
 4. **Pass through `audit` first.** Set `TENANCY_RLS=audit` and review its
    missing-context logs/metrics until every tenant-scoped query is scoped. `audit`
    installs no policies, so it is safe against live data while hotspots are fixed.
+
+**Backfill completeness is enforced.** A NULL `organizationId` row is invisible to
+RLS (the org-isolation predicate is NULL for a NULL column), so enabling `enforce`
+over an incompletely-backfilled database would silently drop members, points and
+transactions. Two checks refuse that state, and both read through the
+`app_list_orphan_table_counts()` SECURITY DEFINER function — it runs as the owner
+(with `REVOKE EXECUTE FROM PUBLIC` and `GRANT` only to `loyaltyos_app`) so the
+least-privileged app role can count rows RLS hides:
+
+- **At provision.** `tenancy:provision` under `enforce` counts NULL-`organizationId`
+  rows in every RLS-policy table before installing any policy. If any table has
+  rows, it refuses with an error naming each table and its count, and installs no
+  partial policy. Run `pnpm --filter @loyaltyos/api tenancy:backfill`, then
+  re-provision.
+- **At boot.** The API boot guard runs the same check under `enforce`, so NULL rows
+  introduced after provisioning (e.g. a partially-run backfill) also refuse the
+  start with the same table + count listing.
 
 **Activation steps.** Once the prerequisites hold:
 

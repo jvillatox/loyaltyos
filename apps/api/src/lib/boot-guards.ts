@@ -6,7 +6,7 @@ import { resolveTenantRlsMode } from "@loyaltyos/tenancy";
 import { prisma } from "../db.js";
 import { adminAuthMode } from "./auth/admin-lucia.js";
 import { hashToken } from "./personal-access-token.js";
-import { countOrphanPrograms } from "./provision-db-roles.js";
+import { assertNoOrphanTenantRows, countOrphanPrograms } from "./provision-db-roles.js";
 
 export const DEFAULT_DEV_API_KEY = "dev-key";
 
@@ -164,4 +164,20 @@ export async function assertTenancyAdminAuthReady(
         `organizationId), or set TENANCY_ADMIN_AUTH=legacy to restore the AdminUser flow.`,
     );
   }
+}
+
+// Boot-time guard: under `enforce`, refuse to start while any RLS-policy table
+// still has rows with a NULL organizationId. Those rows are invisible to RLS (the
+// org-isolation predicate is NULL for a NULL column) and would be silently dropped,
+// so the only safe state is a fully-backfilled database. Read via the SECURITY
+// DEFINER `app_list_orphan_table_counts()` function (installed by
+// `tenancy:provision`) so the least-privileged app role can count rows RLS hides.
+// No-op under `off`/`audit` (policies are not installed there).
+export async function assertTenantBackfillComplete(
+  db: Pick<PrismaClient, "$queryRawUnsafe"> = prisma,
+): Promise<void> {
+  if (resolveTenantRlsMode() !== "enforce") {
+    return;
+  }
+  await assertNoOrphanTenantRows(db, "start under TENANCY_RLS=enforce");
 }

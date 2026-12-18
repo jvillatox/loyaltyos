@@ -62,9 +62,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   total CPU per purchase ≤ +15 % vs `off`, and a sustainable end-to-end rate equal
   to `off` at `FANOUT_WORKER_CONCURRENCY=30`. `ENFORCE_BENCHMARK_PASSED` is flipped
   to `true`, the `TENANCY_ENFORCE_ALLOW_UNBENCHMARKED` escape hatch is removed, and
-  the enforce boot path now works under `TENANCY_ADMIN_AUTH=user`. `TENANCY_RLS`
-  still defaults to `off`; see `docs/tenancy-operators.md` for the activation and
-  rollback steps.
+  the enforce boot path now works under `TENANCY_ADMIN_AUTH=user`. Backfill
+  completeness is now enforced automatically: `tenancy:provision` refuses to
+  install the policies, and the API refuses to boot under `enforce`, while any
+  tenant table still has NULL-`organizationId` rows — via the
+  `app_list_orphan_table_counts()` SECURITY DEFINER resolver, which names each
+  offending table and its count. `TENANCY_RLS` still defaults to `off`; see
+  `docs/tenancy-operators.md` for the activation and rollback steps.
 
 ### Upgrade notes
 

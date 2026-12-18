@@ -8,6 +8,7 @@ import {
   assertMasterKeyConfigured,
   assertNoDefaultApiKey,
   assertTenancyAdminAuthReady,
+  assertTenantBackfillComplete,
   assertTenantDbRole,
 } from "./lib/boot-guards.js";
 import { getBusinessMetrics } from "./lib/business-metrics.js";
@@ -52,6 +53,7 @@ try {
   await assertNoDefaultApiKey();
   await assertTenantDbRole();
   await assertTenancyAdminAuthReady();
+  await assertTenantBackfillComplete();
 } catch (err) {
   console.error(`FATAL: ${(err as Error).message}`);
   process.exit(1);

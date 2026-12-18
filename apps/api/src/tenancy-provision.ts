@@ -3,6 +3,7 @@ import { resolveTenantRlsMode } from "@loyaltyos/tenancy";
 
 import {
   APP_ROLE,
+  assertNoOrphanTenantRows,
   LIST_ORGS_FUNCTION,
   provisionRoles,
   redactSecrets,
@@ -57,6 +58,9 @@ async function main(): Promise<void> {
         sweepsOrgScoped: WORKER_SWEEPS_ORG_SCOPED,
         benchmarkPassed: ENFORCE_BENCHMARK_PASSED,
       });
+      // Installing the policies while pre-backfill rows (NULL organizationId)
+      // still exist would silently hide them. Refuse before touching any table.
+      await assertNoOrphanTenantRows(db, "provision TENANCY_RLS=enforce");
     }
     await provisionRlsPolicies(db, mode);
     console.log(
