@@ -12,6 +12,14 @@ export const COUNT_PROGRAMS_FUNCTION = "app_count_programs";
 export const COUNT_ORPHAN_PROGRAMS_FUNCTION = "app_count_orphan_programs";
 export const LIST_LEGACY_PROGRAM_IDS_FUNCTION = "app_list_legacy_program_ids";
 export const ORPHAN_TABLE_COUNTS_FUNCTION = "app_list_orphan_table_counts";
+export const FANOUT_MIGRATION_FINISHED_AT_FUNCTION = "app_fanout_migration_finished_at";
+// The migration that introduced Event.fanoutCompletedAt. The fan-out recovery
+// sweep must only consider events created after this migration ran: rows created
+// before it have NULL fanoutCompletedAt but were already fanned out by the
+// pre-migration fire-and-forget path, so re-enqueueing them would re-send every
+// historical notification. Used both by the SECURITY DEFINER resolver below and
+// by the off-mode fallback (which reads _prisma_migrations directly).
+export const FANOUT_MIGRATION_NAME = "20261210000000_add_event_fanout_completed_at";
 
 export type ProvisionDb = Pick<PrismaClient, "$queryRawUnsafe" | "$executeRawUnsafe">;
 
@@ -311,6 +319,28 @@ $fn$;`,
   await db.$executeRawUnsafe(
     `GRANT EXECUTE ON FUNCTION public.${ORPHAN_TABLE_COUNTS_FUNCTION}() TO ${appRole};`,
   );
+
+  // The finished_at timestamp of the fan-out completion migration, read as the
+  // owner. The app role has REVOKE ALL on _prisma_migrations (it must never
+  // forge or corrupt migration history), so the fan-out recovery sweep reads this
+  // timestamp through a SECURITY DEFINER function instead of querying the table
+  // directly (docs/design/tenancy.md §6 — the sweep lower bound).
+  await db.$executeRawUnsafe(
+    `CREATE OR REPLACE FUNCTION public.${FANOUT_MIGRATION_FINISHED_AT_FUNCTION}()
+RETURNS timestamp
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $fn$
+  SELECT "finished_at" FROM public."_prisma_migrations"
+  WHERE "migration_name" = '${FANOUT_MIGRATION_NAME}'
+$fn$;`,
+  );
+  await db.$executeRawUnsafe(
+    `REVOKE EXECUTE ON FUNCTION public.${FANOUT_MIGRATION_FINISHED_AT_FUNCTION}() FROM PUBLIC;`,
+  );
+  await db.$executeRawUnsafe(
+    `GRANT EXECUTE ON FUNCTION public.${FANOUT_MIGRATION_FINISHED_AT_FUNCTION}() TO ${appRole};`,
+  );
 }
 
 // Total program count, read via the SECURITY DEFINER function so it is correct
@@ -384,4 +414,40 @@ export async function assertNoOrphanTenantRows(db: OrgResolverDb, action: string
       "Under TENANCY_RLS=enforce these rows are invisible to RLS and would be silently dropped. " +
       'Run "pnpm --filter @loyaltyos/api tenancy:backfill" to backfill organizationId, then retry.',
   );
+}
+
+// Caches the fan-out migration finished_at per connection. The sweep reads it
+// once per client (not once per 2-minute sweep) — the value cannot change after
+// the migration commits. A WeakMap keeps the cache correct across tests that
+// point different injected clients at different scratch databases.
+const fanoutMigrationFinishedAtCache = new WeakMap<object, Date | null>();
+
+// The finished_at of the `add_event_fanout_completed_at` migration, or null when
+// it is unknown (not yet applied, or currently running). Read via the SECURITY
+// DEFINER resolver so the least-privileged app role can obtain it under
+// `enforce`; before `tenancy:provision` has run (dev, single-URL, `off` mode) the
+// resolver does not exist, so fall back to a direct read — safe because in `off`
+// mode the connection owns the tables.
+export async function getFanoutMigrationFinishedAt(db: OrgResolverDb): Promise<Date | null> {
+  const cached = fanoutMigrationFinishedAtCache.get(db);
+  if (cached !== undefined) return cached;
+
+  let finishedAt: Date | null;
+  try {
+    const rows = await db.$queryRawUnsafe<{ finished_at: Date | null }[]>(
+      `SELECT public.${FANOUT_MIGRATION_FINISHED_AT_FUNCTION}() AS "finished_at"`,
+    );
+    finishedAt = rows[0]?.finished_at ?? null;
+  } catch (error) {
+    if (resolveTenantRlsMode() !== "off" || !isUndefinedFunction(error)) {
+      throw error;
+    }
+    const rows = await db.$queryRawUnsafe<{ finished_at: Date | null }[]>(
+      `SELECT "finished_at" FROM public."_prisma_migrations" WHERE "migration_name" = '${FANOUT_MIGRATION_NAME}'`,
+    );
+    finishedAt = rows[0]?.finished_at ?? null;
+  }
+
+  fanoutMigrationFinishedAtCache.set(db, finishedAt);
+  return finishedAt;
 }

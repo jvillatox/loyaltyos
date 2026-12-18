@@ -7,6 +7,7 @@ import { render } from "@loyaltyos/notifications";
 import { workerPrisma } from "../db.js";
 import { getBusinessMetrics } from "./business-metrics.js";
 import { notificationsQueue } from "./notifications-setup.js";
+import { getFanoutMigrationFinishedAt } from "./provision-db-roles.js";
 import { createQueue } from "./queue.js";
 import {
   forEachLegacyProgram,
@@ -30,6 +31,31 @@ const sweepQueue = createQueue("events.fanout-sweep");
 // it. Leaves room for a fan-out job that is still in flight (its transaction has
 // not committed yet, so `fanoutCompletedAt` is still NULL).
 const FANOUT_SWEEP_GRACE_MS = 2 * 60 * 1000;
+
+// Upper bound on how old a stale fan-out may be before the sweep stops recovering
+// it. Beyond this the notification would be stale, and the sweep's lower bound
+// (the fan-out migration finished_at) already excludes pre-migration history, so
+// the window only needs to cover a lost enqueue observed within the last day.
+// Configurable (ms) for closed-loop tests that backdate events far into the past.
+const FANOUT_SWEEP_MAX_AGE_MS = resolveFanoutSweepMaxAgeMs();
+
+function resolveFanoutSweepMaxAgeMs(): number {
+  const raw = process.env.FANOUT_SWEEP_MAX_AGE_MS;
+  const parsed = raw ? Number(raw) : Number.NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 24 * 60 * 60 * 1000;
+}
+
+// Rows pulled per cursor page in the recovery sweep, so an organization with a
+// large event history is drained in bounded batches rather than one unbounded
+// findMany.
+const FANOUT_SWEEP_BATCH_SIZE = 500;
+
+const staleFanoutSelect = {
+  id: true,
+  memberId: true,
+  programId: true,
+  organizationId: true,
+} as const;
 
 export interface EventFanoutJob {
   eventId: string;
@@ -464,19 +490,72 @@ async function resolveEarnTransaction(
 /** Reconstructs the fan-out jobs for processed events whose fan-out was never
  * completed (the commit → enqueue window, or a lost enqueue). Runs per-organization
  * (and per legacy program under `off`). Pure DB read — no enqueue — so the recovery
- * reconstruction is testable without Redis. */
+ * reconstruction is testable without Redis.
+ *
+ * The recovery window is bounded below so a v1.10.0 → this-release upgrade does not
+ * re-enqueue the entire pre-migration history: `fanoutCompletedAt` is NULL for every
+ * historical event (the column was just added), but those events were already fanned
+ * out by the old fire-and-forget path. Only events created after the migration
+ * finished (`finished_at` from `_prisma_migrations`) AND within the max-age window
+ * are considered stale. Each scope is drained in cursor-paged batches so an
+ * organization with a large history never triggers an unbounded findMany. */
 export async function findStaleFanouts(db: PrismaClient = workerPrisma): Promise<EventFanoutJob[]> {
-  const cutoff = new Date(Date.now() - FANOUT_SWEEP_GRACE_MS);
+  const now = Date.now();
+  const cutoff = new Date(now - FANOUT_SWEEP_GRACE_MS);
+  const maxAgeLower = new Date(now - FANOUT_SWEEP_MAX_AGE_MS);
+  const migrationFinishedAt = await getFanoutMigrationFinishedAt(db);
+  const lowerBound =
+    migrationFinishedAt && migrationFinishedAt.getTime() > maxAgeLower.getTime()
+      ? migrationFinishedAt
+      : maxAgeLower;
+
   const jobs: EventFanoutJob[] = [];
 
-  const collect = (
-    events: {
-      id: string;
-      memberId: string | null;
-      programId: string;
-      organizationId: string | null;
-    }[],
-  ): void => {
+  await forEachOrganization(async (organizationId) => {
+    await collectStaleFanouts(
+      db,
+      {
+        organizationId,
+        processed: true,
+        fanoutCompletedAt: null,
+        createdAt: { lt: cutoff, gte: lowerBound },
+      },
+      jobs,
+    );
+  }, db);
+
+  await forEachLegacyProgram(async (programId) => {
+    await collectStaleFanouts(
+      db,
+      {
+        programId,
+        processed: true,
+        fanoutCompletedAt: null,
+        createdAt: { lt: cutoff, gte: lowerBound },
+      },
+      jobs,
+    );
+  }, db);
+
+  return jobs;
+}
+
+async function collectStaleFanouts(
+  db: PrismaClient,
+  where: Prisma.EventWhereInput,
+  jobs: EventFanoutJob[],
+): Promise<void> {
+  let cursor: string | undefined;
+  for (;;) {
+    const events = await db.event.findMany({
+      where,
+      select: staleFanoutSelect,
+      orderBy: { id: "asc" },
+      take: FANOUT_SWEEP_BATCH_SIZE,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+    if (events.length === 0) break;
+
     for (const event of events) {
       if (!event.memberId) continue;
       jobs.push({
@@ -485,42 +564,12 @@ export async function findStaleFanouts(db: PrismaClient = workerPrisma): Promise
         organizationId: event.organizationId,
       });
     }
-  };
 
-  const staleSelect = {
-    id: true,
-    memberId: true,
-    programId: true,
-    organizationId: true,
-  } as const;
-
-  await forEachOrganization(async (organizationId) => {
-    const stale = await db.event.findMany({
-      where: {
-        organizationId,
-        processed: true,
-        fanoutCompletedAt: null,
-        createdAt: { lt: cutoff },
-      },
-      select: staleSelect,
-    });
-    collect(stale);
-  }, db);
-
-  await forEachLegacyProgram(async (programId) => {
-    const stale = await db.event.findMany({
-      where: {
-        programId,
-        processed: true,
-        fanoutCompletedAt: null,
-        createdAt: { lt: cutoff },
-      },
-      select: staleSelect,
-    });
-    collect(stale);
-  }, db);
-
-  return jobs;
+    if (events.length < FANOUT_SWEEP_BATCH_SIZE) break;
+    const lastEvent = events[events.length - 1];
+    if (!lastEvent) break;
+    cursor = lastEvent.id;
+  }
 }
 
 /** Re-enqueue the stale fan-out jobs found by `findStaleFanouts`. Idempotent: the

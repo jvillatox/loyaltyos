@@ -21,6 +21,11 @@
 //   (h) a badge conditioned on the member's tier unlocks in the same fan-out as
 //       the tier upgrade (the shared aggregate is refreshed in memory after the
 //       tier eval — no DB re-read).
+//   (i) the recovery sweep does NOT re-enqueue pre-migration history (events
+//       whose fanoutCompletedAt is NULL only because the column was just added):
+//       a historical processed event (createdAt before the migration finished_at)
+//       is skipped and creates no notification, while a post-migration event
+//       whose enqueue was lost IS recovered.
 import { execSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -79,6 +84,16 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
     });
 
     owner = createPrismaClient({ connectionString: scratchUrl() });
+    // Simulate a v1.10.0 → this-release upgrade: pin the fan-out completion
+    // migration's finished_at to ~1h ago so a post-migration event backdated past
+    // the 2-minute grace window (5 min ago) still falls after the sweep's lower
+    // bound, while a pre-migration historical event (2h ago) falls before it. The
+    // migration itself records finished_at ≈ now on a fresh scratch DB, which
+    // would otherwise leave no window for a "new" stale event to be recovered.
+    await owner.$executeRawUnsafe(
+      `UPDATE "_prisma_migrations" SET "finished_at" = $1 WHERE "migration_name" = '20261210000000_add_event_fanout_completed_at'`,
+      new Date(Date.now() - 60 * 60 * 1000),
+    );
     await owner.organization.deleteMany({ where: { id: "org_default" } });
     await owner.organization.create({ data: { id: ORG, name: "Fanout Org" } });
     await owner.program.create({
@@ -452,5 +467,52 @@ describe.skipIf(!databaseUrl)("event fan-out (PostgreSQL)", () => {
       where: { memberId_badgeId: { memberId, badgeId: BADGE_TIER } },
     });
     expect(tierBadge?.unlockedAt).not.toBeNull();
+  });
+
+  it("(i) does not re-enqueue pre-migration history; recovers only post-migration stale events", async () => {
+    // Historical member event created BEFORE the fan-out migration ran (beforeAll
+    // pinned finished_at to ~1h ago). Its fanoutCompletedAt is NULL only because
+    // the column was just added — it was already fanned out by the old path.
+    const historicalMemberId = `m_hist_${suffix}`;
+    await createMember(historicalMemberId, 0);
+    const historicalEventId = await createEvent(
+      historicalMemberId,
+      "purchase",
+      { amount: 25 },
+      "ik-hist",
+    );
+    await createEarnTransaction(historicalMemberId, "ik-hist", 25, 25);
+    await owner.event.update({
+      where: { id: historicalEventId },
+      data: { createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+    });
+
+    // A post-migration event whose enqueue was lost: processed, fanoutCompletedAt
+    // still NULL, older than the 2-minute grace window but after finished_at.
+    const newMemberId = `m_new_${suffix}`;
+    await createMember(newMemberId, 0);
+    const newEventId = await createEvent(newMemberId, "purchase", { amount: 10 }, "ik-new");
+    await createEarnTransaction(newMemberId, "ik-new", 10, 10);
+    await owner.event.update({
+      where: { id: newEventId },
+      data: { createdAt: new Date(Date.now() - 5 * 60 * 1000) },
+    });
+
+    const staleIds = (await findStaleFanouts(owner)).map((j) => j.eventId);
+    expect(staleIds).toContain(newEventId);
+    expect(staleIds).not.toContain(historicalEventId);
+
+    // Processing the recovered job creates exactly the new event's notification;
+    // the historical event produces none.
+    await processEventFanout(makeJob(newEventId), owner, async () => {});
+    const newNotifications = await owner.notification.findMany({
+      where: { memberId: newMemberId, templateId: TEMPLATE_EARNED },
+    });
+    expect(newNotifications).toHaveLength(1);
+
+    const historicalNotifications = await owner.notification.findMany({
+      where: { memberId: historicalMemberId },
+    });
+    expect(historicalNotifications).toHaveLength(0);
   });
 });
