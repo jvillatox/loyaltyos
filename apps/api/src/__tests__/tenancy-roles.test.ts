@@ -3,13 +3,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { loadDotEnv } from "../db.js";
 import {
+  assertTenantBackfillComplete,
   assertTenantDbRole,
   evaluateDbRoleGuard,
   resolveTenantRlsMode,
 } from "../lib/boot-guards.js";
 import {
   APP_ROLE,
+  assertNoOrphanTenantRows,
   LIST_ORGS_FUNCTION,
+  listOrphanTableCounts,
   provisionRoles,
   quotePassword,
   redactSecrets,
@@ -212,6 +215,79 @@ describe("provisionRoles", () => {
     expect(error).toBeInstanceOf(Error);
     expect(error.message).not.toContain(password);
     expect(error.message).toContain("[REDACTED]");
+  });
+});
+
+describe("listOrphanTableCounts", () => {
+  it("maps snake_case rows to camelCase OrphanTableCount", async () => {
+    const db = {
+      $queryRawUnsafe: vi.fn().mockResolvedValue([
+        { table_name: "Member", null_count: 2 },
+        { table_name: "Event", null_count: 5 },
+      ]),
+    };
+
+    await expect(listOrphanTableCounts(db)).resolves.toEqual([
+      { tableName: "Member", nullCount: 2 },
+      { tableName: "Event", nullCount: 5 },
+    ]);
+    expect(db.$queryRawUnsafe).toHaveBeenCalledWith(
+      expect.stringContaining("app_list_orphan_table_counts"),
+    );
+  });
+});
+
+describe("assertNoOrphanTenantRows", () => {
+  it("resolves when no table has NULL-organizationId rows", async () => {
+    const db = { $queryRawUnsafe: vi.fn().mockResolvedValue([]) };
+
+    await expect(
+      assertNoOrphanTenantRows(db, "provision TENANCY_RLS=enforce"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("throws naming each table and its NULL-row count", async () => {
+    const db = {
+      $queryRawUnsafe: vi.fn().mockResolvedValue([
+        { table_name: "Member", null_count: 3 },
+        { table_name: "PointTransaction", null_count: 1 },
+      ]),
+    };
+
+    await expect(assertNoOrphanTenantRows(db, "provision TENANCY_RLS=enforce")).rejects.toThrow(
+      /Member \(3\), PointTransaction \(1\)/,
+    );
+  });
+
+  it("points at tenancy:backfill in the rejection", async () => {
+    const db = {
+      $queryRawUnsafe: vi.fn().mockResolvedValue([{ table_name: "Member", null_count: 1 }]),
+    };
+
+    await expect(assertNoOrphanTenantRows(db, "provision TENANCY_RLS=enforce")).rejects.toThrow(
+      /tenancy:backfill/,
+    );
+  });
+});
+
+describe("assertTenantBackfillComplete", () => {
+  it("does not query the database under off or audit", async () => {
+    for (const mode of ["off", "audit"]) {
+      vi.stubEnv("TENANCY_RLS", mode);
+      const db = { $queryRawUnsafe: vi.fn().mockResolvedValue([]) };
+
+      await expect(assertTenantBackfillComplete(db)).resolves.toBeUndefined();
+      expect(db.$queryRawUnsafe).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rejects under enforce when orphan rows remain", async () => {
+    vi.stubEnv("TENANCY_RLS", "enforce");
+    const db = {
+      $queryRawUnsafe: vi.fn().mockResolvedValue([{ table_name: "Member", null_count: 1 }]),
+    };
+
+    await expect(assertTenantBackfillComplete(db)).rejects.toThrow(/NULL organizationId/);
   });
 });
 

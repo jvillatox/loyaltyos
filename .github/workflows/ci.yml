@@ -183,9 +183,6 @@ jobs:
       LOYALTYOS_APP_DB_PASSWORD: loyaltyos_app
       TENANCY_RLS: enforce
       TENANCY_ADMIN_AUTH: user
-      # Escape hatch: allow provisioning RLS policies before ENFORCE_BENCHMARK_PASSED
-      # is flipped (step 3 of the tenancy plan). The production gate stays intact.
-      TENANCY_ENFORCE_ALLOW_UNBENCHMARKED: "true"
       REDIS_URL: redis://localhost:6379
       JWT_SECRET: test-jwt-secret-for-ci-at-least-32-chars
       API_KEY_SALT: test-salt-for-ci

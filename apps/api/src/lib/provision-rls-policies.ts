@@ -53,12 +53,13 @@ export const RLS_POLICY_NAME = "tenancy_org_isolation";
 //     `app_list_organization_ids()` and process per-org under the app role.
 //     PR 11 flips this to `true`; before that, a contextless sweep would
 //     silently read zero rows / fail WITH CHECK under RLS.
-//   * ENFORCE_BENCHMARK_PASSED — PR 14 flips this to `true` only once the
-//     prototype-A benchmark meets its p95 targets (docs/design/tenancy.md §6).
-//     Kept separate so the mechanism can land without dropping the latency
-//     barrier.
+//   * ENFORCE_BENCHMARK_PASSED — the §6 criterion (docs/design/tenancy.md §6,
+//     "Phase 3e re-measurement 2026-12-17"): absolute p95 < 150 ms at 1 ms
+//     latency, total CPU per purchase ≤ +15 % vs `off`, and a sustainable
+//     end-to-end rate equal to `off` at FANOUT_WORKER_CONCURRENCY=30. All three
+//     pass, so the flag is flipped and `enforce` is production-approved.
 export const WORKER_SWEEPS_ORG_SCOPED = true;
-export const ENFORCE_BENCHMARK_PASSED = false;
+export const ENFORCE_BENCHMARK_PASSED = true;
 
 // Refuses to provision `enforce` until every gate is satisfied. Kept as a pure
 // decision (like `evaluateDbRoleGuard`) so it is unit-testable, and the error

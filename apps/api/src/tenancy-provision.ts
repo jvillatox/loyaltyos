@@ -3,6 +3,7 @@ import { resolveTenantRlsMode } from "@loyaltyos/tenancy";
 
 import {
   APP_ROLE,
+  assertNoOrphanTenantRows,
   LIST_ORGS_FUNCTION,
   provisionRoles,
   redactSecrets,
@@ -52,15 +53,14 @@ async function main(): Promise<void> {
     // only under `enforce`, dropped under `off`/`audit` so the default deployment
     // (and audit mode) stays behaviorally identical to an un-extended client.
     const mode = resolveTenantRlsMode();
-    // TENANCY_ENFORCE_ALLOW_UNBENCHMARKED is a test/CI escape hatch: the enforce
-    // smoke job sets it so it can provision RLS and exercise the enforce boot
-    // path before ENFORCE_BENCHMARK_PASSED is flipped (step 3 of the tenancy
-    // plan). The production gate stays intact for everyone else.
-    if (mode === "enforce" && process.env.TENANCY_ENFORCE_ALLOW_UNBENCHMARKED !== "true") {
+    if (mode === "enforce") {
       assertEnforceReady({
         sweepsOrgScoped: WORKER_SWEEPS_ORG_SCOPED,
         benchmarkPassed: ENFORCE_BENCHMARK_PASSED,
       });
+      // Installing the policies while pre-backfill rows (NULL organizationId)
+      // still exist would silently hide them. Refuse before touching any table.
+      await assertNoOrphanTenantRows(db, "provision TENANCY_RLS=enforce");
     }
     await provisionRlsPolicies(db, mode);
     console.log(

@@ -1,6 +1,8 @@
 import { Prisma, type PrismaClient } from "@loyaltyos/db";
 import { resolveTenantRlsMode } from "@loyaltyos/tenancy";
 
+import { TENANT_TABLES } from "./provision-rls-policies.js";
+
 export const APP_ROLE = "loyaltyos_app";
 export const LIST_ORGS_FUNCTION = "app_list_organization_ids";
 export const ORG_FOR_PROGRAM_FUNCTION = "app_org_for_program";
@@ -9,6 +11,7 @@ export const ORG_FOR_GIFTCARD_BATCH_FUNCTION = "app_org_for_giftcard_batch";
 export const COUNT_PROGRAMS_FUNCTION = "app_count_programs";
 export const COUNT_ORPHAN_PROGRAMS_FUNCTION = "app_count_orphan_programs";
 export const LIST_LEGACY_PROGRAM_IDS_FUNCTION = "app_list_legacy_program_ids";
+export const ORPHAN_TABLE_COUNTS_FUNCTION = "app_list_orphan_table_counts";
 
 export type ProvisionDb = Pick<PrismaClient, "$queryRawUnsafe" | "$executeRawUnsafe">;
 
@@ -279,6 +282,35 @@ $fn$;`,
   await db.$executeRawUnsafe(
     `GRANT EXECUTE ON FUNCTION public.${LIST_LEGACY_PROGRAM_IDS_FUNCTION}() TO ${appRole};`,
   );
+
+  // Per-table counts of rows whose organizationId is still NULL, read as the owner
+  // so the app role can detect pre-backfill orphans that RLS would otherwise hide
+  // under `enforce`. Only tables with at least one orphan row are returned (the
+  // `null_count > 0` filter keeps the result small and the boot guard fast).
+  const orphanUnion = TENANT_TABLES.map(
+    (table) =>
+      `    SELECT '${table}'::text AS table_name, COUNT(*)::int AS null_count FROM public."${table}" WHERE "organizationId" IS NULL`,
+  ).join("\n    UNION ALL\n");
+  await db.$executeRawUnsafe(
+    `CREATE OR REPLACE FUNCTION public.${ORPHAN_TABLE_COUNTS_FUNCTION}()
+RETURNS TABLE (table_name text, null_count integer)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $fn$
+  SELECT orphan_counts.table_name, orphan_counts.null_count
+  FROM (
+${orphanUnion}
+  ) AS orphan_counts
+  WHERE orphan_counts.null_count > 0
+  ORDER BY orphan_counts.table_name
+$fn$;`,
+  );
+  await db.$executeRawUnsafe(
+    `REVOKE EXECUTE ON FUNCTION public.${ORPHAN_TABLE_COUNTS_FUNCTION}() FROM PUBLIC;`,
+  );
+  await db.$executeRawUnsafe(
+    `GRANT EXECUTE ON FUNCTION public.${ORPHAN_TABLE_COUNTS_FUNCTION}() TO ${appRole};`,
+  );
 }
 
 // Total program count, read via the SECURITY DEFINER function so it is correct
@@ -322,4 +354,34 @@ export async function countOrphanPrograms(db: OrgResolverDb): Promise<number> {
     );
     return rows[0]?.n ?? 0;
   }
+}
+
+export interface OrphanTableCount {
+  tableName: string;
+  nullCount: number;
+}
+
+// Per-table counts of rows whose organizationId is still NULL, read via the
+// SECURITY DEFINER function so the app role can see pre-backfill orphans that RLS
+// would hide. Returns only tables with at least one orphan row.
+export async function listOrphanTableCounts(db: OrgResolverDb): Promise<OrphanTableCount[]> {
+  const rows = await db.$queryRawUnsafe<{ table_name: string; null_count: number }[]>(
+    `SELECT * FROM public.${ORPHAN_TABLE_COUNTS_FUNCTION}()`,
+  );
+  return rows.map((row) => ({ tableName: row.table_name, nullCount: row.null_count }));
+}
+
+// Refuses to proceed while any RLS-policy table still has rows with a NULL
+// organizationId. Under TENANCY_RLS=enforce those rows are invisible to RLS and
+// would be silently dropped. Used at provision time (before policies install) and
+// at API boot (to catch NULLs that appear after provisioning).
+export async function assertNoOrphanTenantRows(db: OrgResolverDb, action: string): Promise<void> {
+  const orphans = await listOrphanTableCounts(db);
+  if (orphans.length === 0) return;
+  const details = orphans.map((o) => `${o.tableName} (${String(o.nullCount)})`).join(", ");
+  throw new Error(
+    `Refusing to ${action}: ${String(orphans.length)} table(s) still have rows with a NULL organizationId — ${details}. ` +
+      "Under TENANCY_RLS=enforce these rows are invisible to RLS and would be silently dropped. " +
+      'Run "pnpm --filter @loyaltyos/api tenancy:backfill" to backfill organizationId, then retry.',
+  );
 }
