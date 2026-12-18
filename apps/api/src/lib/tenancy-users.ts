@@ -7,6 +7,7 @@ import type {
   PrismaClient,
   UserStatus,
 } from "@loyaltyos/db";
+import { runWithTenant } from "@loyaltyos/tenancy";
 
 // Tenancy compatibility path (docs/design/tenancy.md §4 step 1). Until PR 7
 // switches auth to the new identity tables, AdminUser stays the source of truth
@@ -243,10 +244,14 @@ export async function validateProgramInMembership(
   if (membership.programIds.length > 0 && !membership.programIds.includes(programId)) {
     return false;
   }
-  const program = await db.program.findUnique({
-    where: { id: programId },
-    select: { organizationId: true },
-  });
+  // `Program` is tenant-scoped, so scope the read to the membership's org even
+  // when there is no ambient context (login, switch-org) or a different one.
+  const program = await runWithTenant({ organizationId: membership.organizationId }, () =>
+    db.program.findUnique({
+      where: { id: programId },
+      select: { organizationId: true },
+    }),
+  );
   return program?.organizationId === membership.organizationId;
 }
 
@@ -270,11 +275,13 @@ export async function resolveDefaultProgramId(
     }
   }
   if (membership.programIds.length === 0) {
-    const oldest = await db.program.findFirst({
-      where: { organizationId: membership.organizationId },
-      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-      select: { id: true },
-    });
+    const oldest = await runWithTenant({ organizationId: membership.organizationId }, () =>
+      db.program.findFirst({
+        where: { organizationId: membership.organizationId },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: { id: true },
+      }),
+    );
     return oldest?.id ?? null;
   }
   return null;
@@ -292,9 +299,11 @@ export async function listMembershipPrograms(
     membership.programIds.length === 0
       ? { organizationId: membership.organizationId }
       : { organizationId: membership.organizationId, id: { in: membership.programIds } };
-  return db.program.findMany({
-    where,
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    select: { id: true, name: true },
-  });
+  return runWithTenant({ organizationId: membership.organizationId }, () =>
+    db.program.findMany({
+      where,
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { id: true, name: true },
+    }),
+  );
 }

@@ -6,6 +6,7 @@ import { resolveTenantRlsMode } from "@loyaltyos/tenancy";
 import { prisma } from "../db.js";
 import { adminAuthMode } from "./auth/admin-lucia.js";
 import { hashToken } from "./personal-access-token.js";
+import { countOrphanPrograms } from "./provision-db-roles.js";
 
 export const DEFAULT_DEV_API_KEY = "dev-key";
 
@@ -118,7 +119,10 @@ export async function assertTenantDbRole(
 // of truth, and on an empty database (no admins/programs) so a fresh install can
 // seed normally.
 export async function assertTenancyAdminAuthReady(
-  db: Pick<PrismaClient, "adminUser" | "user" | "organizationMembership" | "program"> = prisma,
+  db: Pick<
+    PrismaClient,
+    "adminUser" | "user" | "organizationMembership" | "$queryRawUnsafe"
+  > = prisma,
 ): Promise<void> {
   if (adminAuthMode() !== "user") {
     return;
@@ -147,7 +151,7 @@ export async function assertTenancyAdminAuthReady(
     }
   }
 
-  const orphanPrograms = await db.program.count({ where: { organizationId: null } });
+  const orphanPrograms = await countOrphanPrograms(db);
   if (orphanPrograms > 0) {
     problems.push(`${String(orphanPrograms)} Program(s) have no organizationId`);
   }

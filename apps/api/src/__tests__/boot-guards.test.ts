@@ -15,7 +15,10 @@ function mockDb(result: unknown): Pick<PrismaClient, "apiKey"> {
   } as unknown as Pick<PrismaClient, "apiKey">;
 }
 
-type AdminAuthDb = Pick<PrismaClient, "adminUser" | "user" | "organizationMembership" | "program">;
+type AdminAuthDb = Pick<
+  PrismaClient,
+  "adminUser" | "user" | "organizationMembership" | "$queryRawUnsafe"
+>;
 
 function mockAdminAuthDb(
   overrides: Partial<{
@@ -31,7 +34,7 @@ function mockAdminAuthDb(
     organizationMembership: {
       findFirst: vi.fn().mockResolvedValue(overrides.membership ?? null),
     },
-    program: { count: vi.fn().mockResolvedValue(overrides.orphanPrograms ?? 0) },
+    $queryRawUnsafe: vi.fn().mockResolvedValue([{ n: overrides.orphanPrograms ?? 0 }]),
   } as unknown as AdminAuthDb;
 }
 

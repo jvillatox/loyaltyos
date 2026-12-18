@@ -44,7 +44,9 @@ function makeDb(handlers: Record<string, (query: string) => unknown>): OrgLookup
 
 const LIST = "app_list_organization_ids";
 const DISTINCT = "DISTINCT";
-const COUNT = "COUNT";
+const COUNT = "app_count_programs";
+const LIST_LEGACY = "app_list_legacy_program_ids";
+const LEGACY_NULL = '"organizationId" IS NULL';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -117,11 +119,32 @@ describe("listOrganizationIds", () => {
 });
 
 describe("listLegacyProgramIds", () => {
-  it("returns program ids whose organizationId is still NULL", async () => {
+  it("returns program ids from the SECURITY DEFINER function", async () => {
     const db = makeDb({
-      ['"organizationId" IS NULL']: () => [{ id: "p1" }, { id: "p2" }],
+      [LIST_LEGACY]: () => [{ id: "p1" }, { id: "p2" }],
     });
     await expect(listLegacyProgramIds(db)).resolves.toEqual(["p1", "p2"]);
+  });
+
+  it("falls back to a direct query only under off when the function is missing (42883)", async () => {
+    vi.stubEnv("TENANCY_RLS", "off");
+    const db = makeDb({
+      [LIST_LEGACY]: () => {
+        throw undefinedFunctionError();
+      },
+      [LEGACY_NULL]: () => [{ id: "p9" }],
+    });
+    await expect(listLegacyProgramIds(db)).resolves.toEqual(["p9"]);
+  });
+
+  it("rethrows 42883 under enforce (no fallback)", async () => {
+    vi.stubEnv("TENANCY_RLS", "enforce");
+    const db = makeDb({
+      [LIST_LEGACY]: () => {
+        throw undefinedFunctionError();
+      },
+    });
+    await expect(listLegacyProgramIds(db)).rejects.toThrow("function does not exist");
   });
 });
 
@@ -129,7 +152,7 @@ describe("forEachLegacyProgram", () => {
   it("processes each NULL-org program under off and returns the count", async () => {
     vi.stubEnv("TENANCY_RLS", "off");
     const db = makeDb({
-      ['"organizationId" IS NULL']: () => [{ id: "p1" }, { id: "p2" }],
+      [LIST_LEGACY]: () => [{ id: "p1" }, { id: "p2" }],
     });
     const seen: string[] = [];
     const summary = await forEachLegacyProgram(async (programId) => {
@@ -143,7 +166,7 @@ describe("forEachLegacyProgram", () => {
   it("returns processed 0 when there are no legacy programs", async () => {
     vi.stubEnv("TENANCY_RLS", "off");
     const db = makeDb({
-      ['"organizationId" IS NULL']: () => [],
+      [LIST_LEGACY]: () => [],
     });
     const fn = vi.fn();
     await expect(forEachLegacyProgram(fn, db)).resolves.toEqual({ processed: 0 });
@@ -153,7 +176,7 @@ describe("forEachLegacyProgram", () => {
   it("fails loudly under audit naming each programId", async () => {
     vi.stubEnv("TENANCY_RLS", "audit");
     const db = makeDb({
-      ['"organizationId" IS NULL']: () => [{ id: "p1" }, { id: "p2" }],
+      [LIST_LEGACY]: () => [{ id: "p1" }, { id: "p2" }],
     });
     await expect(forEachLegacyProgram(async () => {}, db)).rejects.toThrow(
       /Refusing to sweep 2 program\(s\) without organizationId under TENANCY_RLS=audit: p1, p2/,
@@ -163,7 +186,7 @@ describe("forEachLegacyProgram", () => {
   it("fails loudly under enforce", async () => {
     vi.stubEnv("TENANCY_RLS", "enforce");
     const db = makeDb({
-      ['"organizationId" IS NULL']: () => [{ id: "p9" }],
+      [LIST_LEGACY]: () => [{ id: "p9" }],
     });
     await expect(forEachLegacyProgram(async () => {}, db)).rejects.toThrow(
       /TENANCY_RLS=enforce: p9/,

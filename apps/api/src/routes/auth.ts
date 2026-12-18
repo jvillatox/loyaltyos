@@ -39,13 +39,17 @@ async function triggerMagicLinkEmail(
   locale?: string,
 ): Promise<void> {
   try {
-    const member = await prisma.member.findFirst({
-      where: { id: memberId },
-      include: {
-        pointAccount: true,
-        memberTiers: { include: { tier: true } },
-      },
-    });
+    // Fire-and-forget from the magic-link handler runs outside any request tenant
+    // context, so scope the member read explicitly (docs/design/tenancy.md §2.5).
+    const member = await withProgramContext(programId, () =>
+      prisma.member.findFirst({
+        where: { id: memberId },
+        include: {
+          pointAccount: true,
+          memberTiers: { include: { tier: true } },
+        },
+      }),
+    );
 
     const currentTier = member?.memberTiers.find((mt) => !mt.downgradedAt)?.tier?.name;
 
