@@ -1,12 +1,38 @@
-import type { PrismaClient } from "@loyaltyos/db";
+import { Prisma, type PrismaClient } from "@loyaltyos/db";
+import { resolveTenantRlsMode } from "@loyaltyos/tenancy";
 
 export const APP_ROLE = "loyaltyos_app";
 export const LIST_ORGS_FUNCTION = "app_list_organization_ids";
 export const ORG_FOR_PROGRAM_FUNCTION = "app_org_for_program";
 export const ORG_FOR_NOTIFICATION_FUNCTION = "app_org_for_notification";
 export const ORG_FOR_GIFTCARD_BATCH_FUNCTION = "app_org_for_giftcard_batch";
+export const COUNT_PROGRAMS_FUNCTION = "app_count_programs";
+export const COUNT_ORPHAN_PROGRAMS_FUNCTION = "app_count_orphan_programs";
+export const LIST_LEGACY_PROGRAM_IDS_FUNCTION = "app_list_legacy_program_ids";
 
 export type ProvisionDb = Pick<PrismaClient, "$queryRawUnsafe" | "$executeRawUnsafe">;
+
+// Minimal raw-query surface used by the SECURITY DEFINER helpers below. The
+// extended `prisma` client satisfies it; `$queryRawUnsafe` bypasses the tenancy
+// extension so these functions run without a tenant context.
+export interface OrgResolverDb {
+  $queryRawUnsafe: <T = unknown>(query: string, ...values: unknown[]) => Promise<T>;
+}
+
+// True when `error` is the Postgres "function does not exist" failure (SQLSTATE
+// 42883). Prisma surfaces this as a P2010 raw-query failure; under the driver
+// adapter (Prisma 7) the SQLSTATE is nested in
+// `meta.driverAdapterError.cause.originalCode`.
+export function isUndefinedFunction(error: unknown): boolean {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  const meta = error.meta as
+    | {
+        driverAdapterError?: { cause?: { code?: string; originalCode?: string } };
+      }
+    | undefined;
+  const cause = meta?.driverAdapterError?.cause;
+  return cause?.originalCode === "42883" || cause?.code === "42883";
+}
 
 // Quotes a role password as a dollar-quoted string literal with a tag that is
 // guaranteed not to appear in the password. Unlike '…' quoting, this is safe for
@@ -198,4 +224,102 @@ $fn$;`,
   await db.$executeRawUnsafe(
     `GRANT EXECUTE ON FUNCTION public.${ORG_FOR_GIFTCARD_BATCH_FUNCTION}(text) TO ${appRole};`,
   );
+
+  // Counts all programs regardless of tenant context. SECURITY DEFINER runs as
+  // the owner (which owns "Program" and bypasses RLS) so boot guards and the
+  // org-sweep empty-check can detect programs the least-privileged role cannot
+  // see under `enforce`.
+  await db.$executeRawUnsafe(
+    `CREATE OR REPLACE FUNCTION public.${COUNT_PROGRAMS_FUNCTION}()
+RETURNS integer
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $fn$
+  SELECT COUNT(*)::int FROM public."Program"
+$fn$;`,
+  );
+  await db.$executeRawUnsafe(
+    `REVOKE EXECUTE ON FUNCTION public.${COUNT_PROGRAMS_FUNCTION}() FROM PUBLIC;`,
+  );
+  await db.$executeRawUnsafe(
+    `GRANT EXECUTE ON FUNCTION public.${COUNT_PROGRAMS_FUNCTION}() TO ${appRole};`,
+  );
+
+  // Counts programs whose organizationId is still NULL (pre-backfill orphans).
+  // These rows are invisible to RLS, so only the owner can count them.
+  await db.$executeRawUnsafe(
+    `CREATE OR REPLACE FUNCTION public.${COUNT_ORPHAN_PROGRAMS_FUNCTION}()
+RETURNS integer
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $fn$
+  SELECT COUNT(*)::int FROM public."Program" WHERE "organizationId" IS NULL
+$fn$;`,
+  );
+  await db.$executeRawUnsafe(
+    `REVOKE EXECUTE ON FUNCTION public.${COUNT_ORPHAN_PROGRAMS_FUNCTION}() FROM PUBLIC;`,
+  );
+  await db.$executeRawUnsafe(
+    `GRANT EXECUTE ON FUNCTION public.${COUNT_ORPHAN_PROGRAMS_FUNCTION}() TO ${appRole};`,
+  );
+
+  // Lists ids of programs whose organizationId is still NULL (pre-backfill).
+  await db.$executeRawUnsafe(
+    `CREATE OR REPLACE FUNCTION public.${LIST_LEGACY_PROGRAM_IDS_FUNCTION}()
+RETURNS SETOF text
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $fn$
+  SELECT id FROM public."Program" WHERE "organizationId" IS NULL ORDER BY id
+$fn$;`,
+  );
+  await db.$executeRawUnsafe(
+    `REVOKE EXECUTE ON FUNCTION public.${LIST_LEGACY_PROGRAM_IDS_FUNCTION}() FROM PUBLIC;`,
+  );
+  await db.$executeRawUnsafe(
+    `GRANT EXECUTE ON FUNCTION public.${LIST_LEGACY_PROGRAM_IDS_FUNCTION}() TO ${appRole};`,
+  );
+}
+
+// Total program count, read via the SECURITY DEFINER function so it is correct
+// under `enforce` (where RLS hides tenant rows from the app role). Before
+// `tenancy:provision` has run (dev, single-URL, TENANCY_RLS=off) the function may
+// not exist, so fall back to a direct count — safe because RLS policies are only
+// installed under `enforce`.
+export async function countPrograms(db: OrgResolverDb): Promise<number> {
+  try {
+    const rows = await db.$queryRawUnsafe<{ n: number }[]>(
+      `SELECT public.${COUNT_PROGRAMS_FUNCTION}() AS "n"`,
+    );
+    return rows[0]?.n ?? 0;
+  } catch (error) {
+    if (resolveTenantRlsMode() !== "off" || !isUndefinedFunction(error)) {
+      throw error;
+    }
+    const rows = await db.$queryRawUnsafe<{ n: number }[]>(
+      `SELECT COUNT(*)::int AS "n" FROM "Program"`,
+    );
+    return rows[0]?.n ?? 0;
+  }
+}
+
+// Count of programs whose organizationId is still NULL, read via the
+// SECURITY DEFINER function (the only way to see pre-backfill orphans under
+// `enforce`). Falls back to a direct count only under `off` when the function is
+// not yet provisioned.
+export async function countOrphanPrograms(db: OrgResolverDb): Promise<number> {
+  try {
+    const rows = await db.$queryRawUnsafe<{ n: number }[]>(
+      `SELECT public.${COUNT_ORPHAN_PROGRAMS_FUNCTION}() AS "n"`,
+    );
+    return rows[0]?.n ?? 0;
+  } catch (error) {
+    if (resolveTenantRlsMode() !== "off" || !isUndefinedFunction(error)) {
+      throw error;
+    }
+    const rows = await db.$queryRawUnsafe<{ n: number }[]>(
+      `SELECT COUNT(*)::int AS "n" FROM "Program" WHERE "organizationId" IS NULL`,
+    );
+    return rows[0]?.n ?? 0;
+  }
 }

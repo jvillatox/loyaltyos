@@ -1,9 +1,11 @@
-import { Prisma } from "@loyaltyos/db";
 import { resolveTenantRlsMode, runWithTenant } from "@loyaltyos/tenancy";
 
 import { prisma } from "../db.js";
 import { getBusinessMetrics } from "./business-metrics.js";
 import {
+  countPrograms,
+  isUndefinedFunction,
+  LIST_LEGACY_PROGRAM_IDS_FUNCTION,
   LIST_ORGS_FUNCTION,
   ORG_FOR_GIFTCARD_BATCH_FUNCTION,
   ORG_FOR_NOTIFICATION_FUNCTION,
@@ -25,21 +27,6 @@ export interface OrgSweepFailure {
 export interface OrgSweepSummary {
   processed: number;
   failed: OrgSweepFailure[];
-}
-
-// True when `error` is the Postgres "function does not exist" failure (SQLSTATE
-// 42883). Prisma surfaces this as a P2010 raw-query failure; under the driver
-// adapter (Prisma 7) the SQLSTATE is nested in
-// `meta.driverAdapterError.cause.originalCode`.
-function isUndefinedFunction(error: unknown): boolean {
-  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
-  const meta = error.meta as
-    | {
-        driverAdapterError?: { cause?: { code?: string; originalCode?: string } };
-      }
-    | undefined;
-  const cause = meta?.driverAdapterError?.cause;
-  return cause?.originalCode === "42883" || cause?.code === "42883";
 }
 
 // Lists organization ids for a per-org sweep. The primary path is the
@@ -74,10 +61,8 @@ export async function listOrganizationIds(db: OrgLookupDb = prisma): Promise<str
   // broken — fail visibly instead of reporting a successful sweep that processed
   // nothing.
   if (ids.length === 0) {
-    const programRows = await db.$queryRawUnsafe<{ n: number }[]>(
-      `SELECT COUNT(*)::int AS "n" FROM "Program"`,
-    );
-    if ((programRows[0]?.n ?? 0) > 0) {
+    const programTotal = await countPrograms(db);
+    if (programTotal > 0) {
       const message =
         "listOrganizationIds returned no organizations while programs exist — " +
         "the org resolver or tenancy backfill is not provisioned; refusing to run " +
@@ -117,12 +102,24 @@ export async function forEachOrganization(
 
 // Program ids whose organizationId is still NULL. These are invisible to
 // `listOrganizationIds` (which only returns org ids) and would otherwise be
-// silently skipped by a per-org sweep.
+// silently skipped by a per-org sweep. Read via a SECURITY DEFINER function
+// because the pre-backfill rows are hidden by RLS under `enforce`; before
+// `tenancy:provision` has run it falls back to a direct query under `off`.
 export async function listLegacyProgramIds(db: OrgLookupDb = prisma): Promise<string[]> {
-  const rows = await db.$queryRawUnsafe<{ id: string }[]>(
-    `SELECT id FROM "Program" WHERE "organizationId" IS NULL`,
-  );
-  return rows.map((row) => row.id);
+  try {
+    const rows = await db.$queryRawUnsafe<{ id: string }[]>(
+      `SELECT x AS "id" FROM public.${LIST_LEGACY_PROGRAM_IDS_FUNCTION}() AS f(x)`,
+    );
+    return rows.map((row) => row.id);
+  } catch (error) {
+    if (resolveTenantRlsMode() !== "off" || !isUndefinedFunction(error)) {
+      throw error;
+    }
+    const rows = await db.$queryRawUnsafe<{ id: string }[]>(
+      `SELECT id FROM "Program" WHERE "organizationId" IS NULL`,
+    );
+    return rows.map((row) => row.id);
+  }
 }
 
 // Runs `fn` once per program whose organizationId is still NULL (pre-backfill).

@@ -2,6 +2,7 @@ import { CoalitionService, createApprecioAdapter } from "@loyaltyos/coalition";
 
 import { prisma } from "../db.js";
 import { adaptCoalitionMetrics, getBusinessMetrics } from "./business-metrics.js";
+import { countPrograms } from "./provision-db-roles.js";
 import { getRedisCache } from "./redis-cache.js";
 
 export const coalitionService = new CoalitionService(
@@ -26,7 +27,7 @@ export async function setupApprecioFallback(): Promise<void> {
     return;
   }
 
-  const programCount = await prisma.program.count();
+  const programCount = await countPrograms(prisma);
 
   if (programCount > 1) {
     console.warn(
