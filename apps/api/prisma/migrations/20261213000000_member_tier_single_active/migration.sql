@@ -33,9 +33,12 @@ BEGIN
     FROM "MemberTier" mt
     -- LEFT JOIN so an unmatched tier reference (rank NULL) sorts last and is
     -- downgraded first, guaranteeing the index below can always be created.
+    -- Cross on t."id" only: it is unique, and v1.10.0 bases can have MemberTier
+    -- and Tier with different organizationId backfill states (one NULL, the other
+    -- not). An organizationId condition here would fail the join, leave rank
+    -- NULL, and wrongly keep the lowest tier.
     LEFT JOIN "Tier" t
       ON t."id" = mt."tierId"
-     AND t."organizationId" IS NOT DISTINCT FROM mt."organizationId"
     WHERE mt."downgradedAt" IS NULL
   )
   UPDATE "MemberTier" mt

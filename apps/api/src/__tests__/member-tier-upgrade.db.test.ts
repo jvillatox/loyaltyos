@@ -70,6 +70,10 @@ const TIER_GOLD = "tier_upg_gold";
 const MEMBER_RANK = "mem_upg_rank";
 const MEMBER_TIE = "mem_upg_tie";
 const MEMBER_CLEAN = "mem_upg_clean";
+const PROGRAM_MM = "prog_upg_mm";
+const TIER_MM_LOW = "tier_upg_mm_low";
+const TIER_MM_HIGH = "tier_upg_mm_high";
+const MEMBER_MM = "mem_upg_mm";
 
 describe.skipIf(!databaseUrl)("v1.10.0 → current member-tier dedup upgrade", () => {
   let app: FastifyInstance;
@@ -129,6 +133,17 @@ describe.skipIf(!databaseUrl)("v1.10.0 → current member-tier dedup upgrade", (
       `INSERT INTO "MemberTier" ("id", "memberId", "organizationId", "tierId", "upgradedAt") VALUES ('mt_upg_tie_new', '${MEMBER_TIE}', '${ORG}', '${TIER_SILVER}', NOW() - INTERVAL '30 minutes')`,
       // MEMBER_CLEAN: a single active tier — must be left untouched.
       `INSERT INTO "MemberTier" ("id", "memberId", "organizationId", "tierId", "upgradedAt") VALUES ('mt_upg_clean', '${MEMBER_CLEAN}', '${ORG}', '${TIER_GOLD}', NOW() - INTERVAL '1 hour')`,
+      // MEMBER_MM: two active tiers whose MemberTier rows carry NULL organizationId
+      // while the high tier's Tier row has a non-NULL organizationId (a v1.10.0
+      // backfill mismatch). The dedup must resolve by rank crossing on t."id"
+      // alone — an organizationId join would fail on the high tier and wrongly
+      // keep the low one.
+      `INSERT INTO "Program" ("id", "organizationId", "name", "updatedAt") VALUES ('${PROGRAM_MM}', '${ORG}', 'Mismatch Program', NOW())`,
+      `INSERT INTO "Tier" ("id", "programId", "organizationId", "name", "rank", "updatedAt") VALUES ('${TIER_MM_LOW}', '${PROGRAM_MM}', NULL, 'MM Low', 1, NOW())`,
+      `INSERT INTO "Tier" ("id", "programId", "organizationId", "name", "rank", "updatedAt") VALUES ('${TIER_MM_HIGH}', '${PROGRAM_MM}', '${ORG}', 'MM High', 3, NOW())`,
+      `INSERT INTO "Member" ("id", "programId", "organizationId", "updatedAt") VALUES ('${MEMBER_MM}', '${PROGRAM_MM}', NULL, NOW())`,
+      `INSERT INTO "MemberTier" ("id", "memberId", "organizationId", "tierId", "upgradedAt") VALUES ('mt_upg_mm_low', '${MEMBER_MM}', NULL, '${TIER_MM_LOW}', NOW() - INTERVAL '2 hours')`,
+      `INSERT INTO "MemberTier" ("id", "memberId", "organizationId", "tierId", "upgradedAt") VALUES ('mt_upg_mm_high', '${MEMBER_MM}', NULL, '${TIER_MM_HIGH}', NOW() - INTERVAL '1 hour')`,
     ];
     for (const sql of statements) {
       await seed.$executeRawUnsafe(sql);
@@ -217,5 +232,21 @@ describe.skipIf(!databaseUrl)("v1.10.0 → current member-tier dedup upgrade", (
   it("(d) the API boots against the migrated database", async () => {
     const res = await app.inject({ method: "GET", url: "/healthz" });
     expect(res.statusCode).toBe(200);
+  });
+
+  it("(e) keeps the highest-rank tier when MemberTier and Tier organizationId differ", async () => {
+    const check = createPrismaClient({ connectionString: scratchUrl() });
+    try {
+      const active = await check.memberTier.findMany({
+        where: { memberId: MEMBER_MM, downgradedAt: null },
+      });
+      expect(active).toHaveLength(1);
+      expect(active[0]?.id).toBe("mt_upg_mm_high");
+
+      const low = await check.memberTier.findUnique({ where: { id: "mt_upg_mm_low" } });
+      expect(low?.downgradedAt).not.toBeNull();
+    } finally {
+      await check.$disconnect();
+    }
   });
 });
