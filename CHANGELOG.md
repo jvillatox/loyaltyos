@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.11.0] - 2026-12-18
+## [1.11.0] - 2026-12-19
 
 ### Changed
 
@@ -43,7 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Points are still credited immediately in the request; tier/badge/notification
   updates now land within ~1s and are no longer lost if the API restarts, because
   the fan-out is enqueued after commit and a recovery sweep re-enqueues any event
-  whose fan-out was never completed.
+  whose fan-out was never completed. The sweep only considers events created after
+  the fan-out migration's `finished_at` (read once and cached) and within a
+  configurable max age (`FANOUT_SWEEP_MAX_AGE_MS`, default 24 h), drained in
+  bounded cursor-paged batches per organization — so an upgrade from v1.10.0 does
+  not re-enqueue the entire NULL-`fanoutCompletedAt` history.
 
 ### Added
 
@@ -71,6 +75,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   offending table and its count. `TENANCY_RLS` still defaults to `off`; see
   `docs/tenancy-operators.md` for the activation and rollback steps.
 
+- **`RATE_LIMIT_DISABLED` for load tests only, never for auth routes.** Setting
+  `RATE_LIMIT_DISABLED=1` drops only the global 1000/min ceiling (the rate limiter
+  is registered with `global: false`); the per-route caps on admin login, magic
+  link, and token creation stay enforced. It is meant for load tests only and never
+  disables the authentication limits; because running with it active in production
+  is a misconfiguration, the API logs a warning and exposes a `rateLimitDisabled`
+  gauge when it is enabled there.
+
 ### Fixed
 
 - **Database pool exhaustion no longer fails requests as internal errors.** Prisma
@@ -85,24 +97,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   worth killing the API) and performs a controlled exit on `uncaughtException`
   (process state is unknown, so the orchestrator restarts it). The
   `unhandledRejectionTotal` metric makes a leaked fire-and-forget path visible.
-
-- **The fan-out recovery sweep no longer re-enqueues pre-migration history.** After
-  upgrading from v1.10.0, every historical event has a NULL `fanoutCompletedAt`,
-  which previously made the sweep re-enqueue the entire history — re-sending
-  `points.earned`/`registration` notifications and touching `lastActiveAt` for old
-  purchases. The sweep now only considers events created after the fan-out
-  migration's `finished_at` (read once and cached) and within a configurable max
-  age (`FANOUT_SWEEP_MAX_AGE_MS`, default 24 h), drained in bounded cursor-paged
-  batches per organization.
-
-### Security
-
-- **`RATE_LIMIT_DISABLED` no longer disables auth-route limits.** The flag now only
-  drops the global 1000/min ceiling (registering the rate limiter with
-  `global: false`); the per-route caps on admin login, magic link, and token
-  creation stay enforced. Running with it active in production is a
-  misconfiguration, so the API logs a warning and exposes a `rateLimitDisabled`
-  gauge. Intended for load tests only.
 
 ### Upgrade notes
 
@@ -193,7 +187,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    `START_INLINE_WORKERS=false` on the API to offload the workers to it. The
    `add_event_fanout_completed_at` migration adds a nullable `Event.fanoutCompletedAt`
    column and its index; it is purely additive, but on upgrade every existing event
-   starts with a NULL marker, which the recovery sweep ignores (see Fixed).
+   starts with a NULL marker, which the recovery sweep ignores (see Changed).
+
+8. **Rolling back to v1.10.0 is possible.** All migrations in this release are
+   additive, so deploying v1.10.0 again (or checking out the `v1.10.0` tag) applies
+   nothing new and the older code boots against the upgraded database. The one
+   caveat is the `member_tier_single_active` partial unique index, which remains in
+   place: v1.10.0's parallel tier evaluation may then log unique-violation errors
+   when two fan-outs race on the same member, but it will not duplicate active
+   tiers. A restore from backup is only needed if you want to remove the index
+   itself.
 
 ## [1.10.0] - 2026-12-03
 
