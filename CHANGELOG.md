@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-19
+
 ### Changed
 
 - **Prisma 5.22 → 7.10.1 (pinned).** The generated client moves to a new
@@ -41,24 +43,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Points are still credited immediately in the request; tier/badge/notification
   updates now land within ~1s and are no longer lost if the API restarts, because
   the fan-out is enqueued after commit and a recovery sweep re-enqueues any event
-  whose fan-out was never completed.
+  whose fan-out was never completed. The sweep only considers events created after
+  the fan-out migration's `finished_at` (read once and cached) and within a
+  configurable max age (`FANOUT_SWEEP_MAX_AGE_MS`, default 24 h), drained in
+  bounded cursor-paged batches per organization — so an upgrade from v1.10.0 does
+  not re-enqueue the entire NULL-`fanoutCompletedAt` history.
 
 ### Added
 
-- **Prototype A tenancy (opt-in ambient transaction + native savepoints).** An
-  opt-in set of high-volume, database-only routes (`POST /events`, member and
-  reward reads) now runs each request inside a single ambient transaction with one
-  `set_config('app.organization_id', …, true)` issued once, instead of wrapping
-  every query in its own `set_config` batch. The points ledger's `$transaction`
-  nests as a native `SAVEPOINT` (Prisma 7.5+), so idempotency `P2002` catches keep
-  working. Off by default (`TENANCY_RLS=off` is a pure pass-through); the ambient
-  path is bounded by `statement_timeout` / `idle_in_transaction_session_timeout`
-  backstops and the route set is pinned by a contract test. `ENFORCE_BENCHMARK_PASSED`
-  flips only once the PR 14 benchmark meets its targets. No user-facing change.
+- **Ambient transactions for high-volume routes.** A set of high-volume,
+  database-only routes (`POST /events`, member and reward reads) now run each
+  request inside a single ambient transaction, issuing
+  `set_config('app.organization_id', …, true)` once instead of wrapping every
+  query in its own `set_config` batch. The points ledger's `$transaction` nests as
+  a native `SAVEPOINT` (Prisma 7.5+), so idempotency `P2002` catches keep working.
+  Off by default (`TENANCY_RLS=off` is a pure pass-through); the path is bounded by
+  `statement_timeout` / `idle_in_transaction_session_timeout` backstops and the
+  route set is pinned by a contract test. No user-facing change.
 
-- **`TENANCY_RLS=enforce` is now production-approved.** The §6 criterion was
-  re-measured with the fan-out queue and query grouping (17→12) in place, and all
-  three conditions pass: absolute p95 of `POST /events` < 150 ms at 1 ms latency,
+- **`TENANCY_RLS=enforce` is now production-approved.** Re-measured with the
+  fan-out queue and query grouping (17→12) in place, all three release criteria
+  pass: absolute p95 of `POST /events` < 150 ms at 1 ms latency,
   total CPU per purchase ≤ +15 % vs `off`, and a sustainable end-to-end rate equal
   to `off` at `FANOUT_WORKER_CONCURRENCY=30`. `ENFORCE_BENCHMARK_PASSED` is flipped
   to `true`, the `TENANCY_ENFORCE_ALLOW_UNBENCHMARKED` escape hatch is removed, and
@@ -70,12 +75,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   offending table and its count. `TENANCY_RLS` still defaults to `off`; see
   `docs/tenancy-operators.md` for the activation and rollback steps.
 
+- **`RATE_LIMIT_DISABLED` for load tests only, never for auth routes.** Setting
+  `RATE_LIMIT_DISABLED=1` drops only the global 1000/min ceiling (the rate limiter
+  is registered with `global: false`); the per-route caps on admin login, magic
+  link, and token creation stay enforced. It is meant for load tests only and never
+  disables the authentication limits; because running with it active in production
+  is a misconfiguration, the API logs a warning and exposes a `rateLimitDisabled`
+  gauge when it is enabled there.
+
+### Fixed
+
+- **Database pool exhaustion no longer fails requests as internal errors.** Prisma
+  pool timeouts — `P2024` (timed out fetching a connection) and `P2028` (timed out
+  starting a transaction) — now map to `503 DATABASE_UNAVAILABLE` instead of `500`,
+  so a saturated pool is a transient, retryable condition and the process keeps
+  serving. A `databaseUnavailableTotal` counter records each occurrence by Prisma
+  error code.
+
+- **Unhandled rejections no longer crash the process silently.** A process-level
+  guard logs and counts `unhandledRejection` (a background task failure is not
+  worth killing the API) and performs a controlled exit on `uncaughtException`
+  (process state is unknown, so the orchestrator restarts it). The
+  `unhandledRejectionTotal` metric makes a leaked fire-and-forget path visible.
+
 ### Upgrade notes
 
-1. **Operators must rebuild the image.** The generated client is no longer
-   committed; the Docker image build runs `prisma generate` into
-   `packages/db/src/generated` (gitignored) before bundling, so a source-checkout
-   build must run `pnpm db:generate` before `pnpm build`/typecheck/test.
+1. **Published images need no extra step; only source builds run `db:generate`.**
+   The generated client is no longer committed. The published Docker image runs
+   `prisma generate` into `packages/db/src/generated` (gitignored) during its
+   build, so pulling an image requires nothing. Only a build from source must run
+   `pnpm db:generate` before `pnpm build`/typecheck/test.
 
 2. **Pool and SSL stay configured through the URL.** The same `connection_limit`,
    `pool_timeout`, and `sslmode`/`sslaccept` query parameters that Prisma 5 read
@@ -114,8 +143,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    | 20                          | 25                    | ~100 events/s       | 45                                           |
    | 30                          | 35                    | ≥120 events/s       | 55                                           |
 
-   Sustainable fan-out rises ~+40 events/s per +10 concurrency; per-job CPU is
-   ~9–11 ms and roughly constant, so the worker is CPU-bound, not I/O-bound. The
+   Sustainable fan-out rises ~+40 events/s per +10 concurrency; per-job time is
+   dominated by I/O latency, so capacity scales with concurrency. The
    "total connections" column is the benchmark's fixed API pool of 20; in
    production the API pool is `connection_limit` (default `num_cpus * 2 + 1`), so
    add the worker pool to _your_ API pool. To raise throughput, raise
@@ -124,8 +153,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    `max_connections` — every `+10` concurrency adds `+10` worker connections, and
    replicas multiply both pools.
 
-5. **Scale the fan-out worker as its own process.** The fan-out worker is CPU- and
-   connection-bound, not memory-bound: its throughput is bounded by
+5. **Scale the fan-out worker as its own process.** The fan-out worker is
+   concurrency- and connection-bound, not memory-bound: its throughput scales with
    `FANOUT_WORKER_CONCURRENCY` and `WORKER_DB_POOL_SIZE` on a single process. To
    scale horizontally, run the worker as a separate deployment (set
    `START_INLINE_WORKERS=false` on the API) and add replicas; BullMQ distributes
@@ -147,6 +176,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    Members without duplicates are untouched. No action is required. The number of
    corrected rows is surfaced as a `RAISE NOTICE` in the `prisma migrate deploy`
    output (`member_tier_single_active: downgraded N duplicate active MemberTier rows`).
+
+7. **Source installs require Node ≥ 20.19 (recommended 22); new Helm values
+   configure the worker.** Prisma 7 requires Node ≥ 20.19. Published images are
+   already pinned (`api` on `node:22-alpine`; `admin`/`portal`/`mcp-server` on
+   `node:20-alpine`), so only source builds must check their Node version. The Helm
+   chart gains a `bullmqWorker` section — `enabled`, `replicaCount`, `concurrency`
+   (maps to `FANOUT_WORKER_CONCURRENCY`), and `dbPoolSize` (maps to
+   `WORKER_DB_POOL_SIZE`) — to run the worker as a separate Deployment; set
+   `START_INLINE_WORKERS=false` on the API to offload the workers to it. The
+   `add_event_fanout_completed_at` migration adds a nullable `Event.fanoutCompletedAt`
+   column and its index; it is purely additive, but on upgrade every existing event
+   starts with a NULL marker, which the recovery sweep ignores (see Changed).
+
+8. **Rolling back to v1.10.0 is possible.** All migrations in this release are
+   additive, so deploying v1.10.0 again (or checking out the `v1.10.0` tag) applies
+   nothing new and the older code boots against the upgraded database. The one
+   caveat is the `member_tier_single_active` partial unique index, which remains in
+   place: v1.10.0's parallel tier evaluation may then log unique-violation errors
+   when two fan-outs race on the same member, but it will not duplicate active
+   tiers. A restore from backup is only needed if you want to remove the index
+   itself.
 
 ## [1.10.0] - 2026-12-03
 
@@ -1175,3 +1225,4 @@ Upgrading from v1.0.x? Apply the v1.1.0 upgrade notes first (security release, G
 [1.9.2]: https://github.com/jvillatox/loyaltyos/compare/v1.9.1...v1.9.2
 [1.9.3]: https://github.com/jvillatox/loyaltyos/compare/v1.9.2...v1.9.3
 [1.10.0]: https://github.com/jvillatox/loyaltyos/compare/v1.9.3...v1.10.0
+[1.11.0]: https://github.com/jvillatox/loyaltyos/compare/v1.10.0...v1.11.0

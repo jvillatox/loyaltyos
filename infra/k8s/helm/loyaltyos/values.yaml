@@ -238,7 +238,8 @@ bullmqWorker:
   #   concurrency 10 (default) -> ~60 events/s,  worker pool 15, 35 total conns
   #   concurrency 20           -> ~100 events/s, worker pool 25, 45 total conns
   #   concurrency 30           -> >=120 events/s, worker pool 35, 55 total conns
-  #   ~+40 events/s per +10 concurrency; per-job CPU ~9-11 ms (CPU-bound).
+  #   ~+40 events/s per +10 concurrency; per-job time is dominated by I/O latency,
+  #   so capacity scales with concurrency (not CPU-bound).
   #   Total conns = API pool (connection_limit, default num_cpus*2+1) + worker
   #   pool. The table's "total" assumes an API pool of 20 for the benchmark only;
   #   add the worker pool to *your* API pool, and multiply both by replica count.
