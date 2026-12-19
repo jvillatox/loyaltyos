@@ -82,3 +82,45 @@ describe("rate limit integration", () => {
     expect(third.headers["retry-after"]).toBe("60");
   });
 });
+
+describe("rate limit with global disabled (RATE_LIMIT_DISABLED)", () => {
+  let app: FastifyInstance;
+
+  beforeEach(async () => {
+    app = Fastify({ logger: false });
+    await app.register(rateLimit, { global: false, keyGenerator: buildRateLimitKey });
+    app.setErrorHandler(errorHandler);
+    // No config.rateLimit — the disabled global limit must NOT throttle this.
+    app.get("/unlimited", async () => ({ ok: true }));
+    // Auth-like route: its per-route cap must survive the disabled global limit.
+    app.post(
+      "/auth/login",
+      { config: { rateLimit: { max: 2, timeWindow: "1 minute" } } },
+      async () => ({ ok: true }),
+    );
+    await app.ready();
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  it("drops the global limit but keeps per-route auth limits enforced", async () => {
+    // The global limit is gone: five requests all succeed (no x-ratelimit headers).
+    for (let i = 0; i < 5; i++) {
+      const res = await app.inject({ method: "GET", url: "/unlimited" });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["x-ratelimit-limit"]).toBeUndefined();
+    }
+
+    // The auth route's per-route cap still applies: the third request is 429.
+    for (let i = 0; i < 3; i++) {
+      const res = await app.inject({ method: "POST", url: "/auth/login" });
+      if (i < 2) {
+        expect(res.statusCode).toBe(200);
+      } else {
+        expect(res.statusCode).toBe(429);
+      }
+    }
+  });
+});

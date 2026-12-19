@@ -104,6 +104,8 @@ export interface BusinessMetrics {
   databaseUnavailableTotal: Counter;
   afterCommitFailureTotal: Counter;
   unhandledRejectionTotal: Counter;
+  // Security
+  rateLimitDisabled: Gauge;
 }
 
 export function createBusinessMetrics(registry: Registry): BusinessMetrics {
@@ -283,6 +285,12 @@ export function createBusinessMetrics(registry: Registry): BusinessMetrics {
     registers: [registry],
   });
 
+  const rateLimitDisabled = new Gauge({
+    name: "loyaltyos_rate_limit_disabled",
+    help: "1 when RATE_LIMIT_DISABLED is active (the global rate limit is bypassed; auth route limits remain enforced)",
+    registers: [registry],
+  });
+
   return {
     pointsEarnedTotal,
     pointsRedeemedTotal,
@@ -309,6 +317,7 @@ export function createBusinessMetrics(registry: Registry): BusinessMetrics {
     databaseUnavailableTotal,
     afterCommitFailureTotal,
     unhandledRejectionTotal,
+    rateLimitDisabled,
   };
 }
 

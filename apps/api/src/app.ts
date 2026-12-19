@@ -14,7 +14,7 @@ import {
 import Fastify from "fastify";
 
 import { prisma } from "./db.js";
-import { getBusinessMetricsRegistry } from "./lib/business-metrics.js";
+import { getBusinessMetrics, getBusinessMetricsRegistry } from "./lib/business-metrics.js";
 import { errorHandler } from "./lib/error-handler.js";
 import { buildRateLimitKey } from "./lib/rate-limit-key.js";
 import { adminRbacPlugin } from "./plugins/admin-rbac.js";
@@ -192,15 +192,25 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   });
 
   // Rate limiting — global default, keyed per credential so one token (or API
-  // key) cannot be used to bypass the limit of another. RATE_LIMIT_DISABLED
-  // skips registration entirely (load tests only — the endpoint caps would
-  // otherwise throttle a closed-loop benchmark to their per-minute ceiling).
-  if (process.env.RATE_LIMIT_DISABLED !== "1") {
-    await app.register(rateLimit, {
-      max: 1000,
-      timeWindow: "1 minute",
-      keyGenerator: buildRateLimitKey,
-    });
+  // key) cannot be used to bypass the limit of another. RATE_LIMIT_DISABLED is
+  // load-test-only: it drops the global 1000/min ceiling by registering the
+  // plugin with `global: false`, but the per-route auth limits (admin login,
+  // magic link, token creation) stay enforced. Running with it active in
+  // production is a misconfiguration, so we warn and expose a gauge.
+  const rateLimitDisabled = process.env.RATE_LIMIT_DISABLED === "1";
+  await app.register(
+    rateLimit,
+    rateLimitDisabled
+      ? { global: false, keyGenerator: buildRateLimitKey }
+      : { max: 1000, timeWindow: "1 minute", keyGenerator: buildRateLimitKey },
+  );
+  getBusinessMetrics().rateLimitDisabled.set(rateLimitDisabled ? 1 : 0);
+  if (rateLimitDisabled && process.env.NODE_ENV === "production") {
+    app.log.warn(
+      "RATE_LIMIT_DISABLED is active in production — the global rate limit is bypassed " +
+        "(load tests only). Auth route limits (admin login, magic link, token creation) " +
+        "remain enforced.",
+    );
   }
 
   await app.register(swagger, {

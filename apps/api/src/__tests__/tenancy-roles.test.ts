@@ -11,6 +11,8 @@ import {
 import {
   APP_ROLE,
   assertNoOrphanTenantRows,
+  FANOUT_MIGRATION_FINISHED_AT_FUNCTION,
+  getFanoutMigrationFinishedAt,
   LIST_ORGS_FUNCTION,
   listOrphanTableCounts,
   provisionRoles,
@@ -215,6 +217,48 @@ describe("provisionRoles", () => {
     expect(error).toBeInstanceOf(Error);
     expect(error.message).not.toContain(password);
     expect(error.message).toContain("[REDACTED]");
+  });
+
+  it("installs the fan-out migration finished_at resolver as SECURITY DEFINER", async () => {
+    const db = mockDb({ exists: false });
+
+    await provisionRoles(db, "pw");
+
+    const sql = db.$executeRawUnsafe.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(sql).toContain(FANOUT_MIGRATION_FINISHED_AT_FUNCTION);
+    expect(sql).toContain("SECURITY DEFINER");
+    expect(sql).toContain(
+      `GRANT EXECUTE ON FUNCTION public.${FANOUT_MIGRATION_FINISHED_AT_FUNCTION}() TO ${APP_ROLE}`,
+    );
+    // Reads the migration history table, never a tenant table.
+    expect(sql).toContain('public."_prisma_migrations"');
+  });
+});
+
+describe("getFanoutMigrationFinishedAt", () => {
+  it("reads finished_at via the SECURITY DEFINER resolver", async () => {
+    const finishedAt = new Date("2026-12-10T00:00:00.000Z");
+    const db = { $queryRawUnsafe: vi.fn().mockResolvedValue([{ finished_at: finishedAt }]) };
+
+    await expect(getFanoutMigrationFinishedAt(db)).resolves.toEqual(finishedAt);
+    expect(db.$queryRawUnsafe).toHaveBeenCalledWith(
+      expect.stringContaining(FANOUT_MIGRATION_FINISHED_AT_FUNCTION),
+    );
+  });
+
+  it("returns null when the migration has not been recorded", async () => {
+    const db = { $queryRawUnsafe: vi.fn().mockResolvedValue([]) };
+
+    await expect(getFanoutMigrationFinishedAt(db)).resolves.toBeNull();
+  });
+
+  it("caches the value and does not re-query on subsequent calls", async () => {
+    const db = { $queryRawUnsafe: vi.fn().mockResolvedValue([{ finished_at: new Date() }]) };
+
+    await getFanoutMigrationFinishedAt(db);
+    await getFanoutMigrationFinishedAt(db);
+
+    expect(db.$queryRawUnsafe).toHaveBeenCalledTimes(1);
   });
 });
 
