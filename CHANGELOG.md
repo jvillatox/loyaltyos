@@ -134,6 +134,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    connections to the total. Size `max_connections` for
    `connection_limit × API replicas + WORKER_DB_POOL_SIZE × worker replicas`.
 
+6. **Duplicate active member tiers are resolved automatically on upgrade.**
+   v1.10.0 evaluated tiers fire-and-forget and in parallel with no uniqueness
+   guard, so an existing install can hold members with more than one active
+   (`downgradedAt IS NULL`) `MemberTier` — exactly the race the new
+   `member_tier_single_active` partial unique index prevents going forward. A
+   single such duplicate would otherwise make the index's `CREATE UNIQUE INDEX`
+   fail and abort `prisma migrate deploy`, leaving the API unable to start. The
+   migration therefore resolves the duplicates first: per member it keeps one
+   active tier deterministically — highest tier `rank`, then the most recent
+   `upgradedAt`, then the lowest `id` — and marks the rest `downgradedAt = now()`.
+   Members without duplicates are untouched. No action is required. The number of
+   corrected rows is surfaced as a `RAISE NOTICE` in the `prisma migrate deploy`
+   output (`member_tier_single_active: downgraded N duplicate active MemberTier rows`).
+
 ## [1.10.0] - 2026-12-03
 
 ### Added
